@@ -1,0 +1,27 @@
+sim_robot_node:
+  ros__parameters:
+    model: ""                    # empty -> ~/桌面/robot/robot.xml (auto-detected)
+    control_rate: 30.0           # Hz (env control step)
+    frame_skip: 0                # 0 -> auto from control_rate and model timestep
+    max_episode_steps: 500
+    obs_mode: "state"            # state (64) | full (604)
+    randomize: true              # randomize cloth pose on reset
+    reset_seed: 0                # startup reset seed (-1 -> random)
+    auto_reset: false            # auto reset when episode terminates/truncates
+    publish_camera: true
+    camera_name: "overhead_camera"
+    camera_topic: "/camera/color/image_raw"
+    image_width: 640
+    image_height: 480
+    camera_fps: 5.0
+    joint_states_topic: "/joint_states"
+    cloth_state_topic: "/sim/cloth_state"
+    status_topic: "/sim/status"
+    reset_topic: "/sim/reset"
+    observation_topic: "/sim/observation"
+    right_traj_topic: "/right_arm/joint_trajectory"
+    left_traj_topic: "/left_arm/joint_trajectory"
+    right_gripper_topic: "/right_gripper/command"
+    left_gripper_topic: "/left_gripper/command"
+    worker_python: ""            # empty -> ~/桌面/robot/.venv-mujoco4/bin/python
+    worker_script: ""            # empty -> sim_worker.py next to the node

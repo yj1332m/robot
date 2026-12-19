@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""MuJoCo 4 simulation worker for the ROS 2 folding bridge.
+
+Runs under the project's MuJoCo 4 venv (Python >= 3.11, e.g. ~/桌面/robot/.venv-mujoco4).
+Communicates with ``sim_robot_node`` (ROS 2 Humble, Python 3.10) over stdin/stdout
+using a simple framed binary protocol:
+
+    [4-byte big-endian uint32 header_len][UTF-8 JSON header][optional raw payload]
+
+The JSON header contains a ``payload_len`` field.  The only payload used is a raw
+RGB8 camera frame requested with ``{"cmd": "step", ..., "render": true}``.
+
+Commands
+--------
+    {"cmd": "reset", "seed": int|null, "randomize": bool}
+    {"cmd": "step", "action": [14 floats], "render": bool}
+    {"cmd": "render"}
+    {"cmd": "close"}
+
+This process is spawned by sim_robot_node; it can also be run manually for testing.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import struct
+import sys
+from pathlib import Path
+
+import numpy as np
+
+
+def _find_project_root() -> Path:
+    """Locate the folder that contains folding_env.py (source or installed workspace)."""
+    env_home = os.environ.get("FOLDING_HOME")
+    if env_home:
+        p = Path(env_home).expanduser().resolve()
+        if (p / "folding_env.py").is_file():
+            return p
+    here = Path(__file__).resolve()
+    for base in [here.parent] + list(here.parents):
+        if (base / "folding_env.py").is_file():
+            return base
+    raise RuntimeError(
+        "Cannot find folding_env.py. Set FOLDING_HOME to the folder containing "
+        "folding_env.py and robot.xml."
+    )
+
+
+PROJECT_ROOT = _find_project_root()
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+import mujoco  # noqa: E402
+import folding_env  # noqa: E402
+from folding_env import FoldingEnv, GRIPPER_MAX, ARM_JOINTS  # noqa: E402
+
+
+# ----------------------------------------------------------------- framing ---
+def _read_exact(stream, n: int) -> bytes:
+    chunks = []
+    remaining = n
+    while remaining > 0:
+        chunk = stream.read(remaining)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def recv_msg(stream):
+    hdr = _read_exact(stream, 4)
+    if len(hdr) < 4:
+        return None
+    (header_len,) = struct.unpack(">I", hdr)
+    if header_len <= 0 or header_len > 64 * 1024 * 1024:
+        raise ValueError(f"invalid header length {header_len}")
+    data = _read_exact(stream, header_len)
+    if len(data) < header_len:
+        return None
+    header = json.loads(data.decode("utf-8"))
+    payload_len = int(header.pop("payload_len", 0))
+    payload = _read_exact(stream, payload_len) if payload_len > 0 else b""
+    if payload_len > 0 and len(payload) < payload_len:
+        return None
+    return header, payload
+
+
+def send_msg(stream, header: dict, payload: bytes = b"") -> None:
+    header = dict(header)
+    header["payload_len"] = len(payload)
+    data = json.dumps(header, separators=(",", ":")).encode("utf-8")
+    stream.write(struct.pack(">I", len(data)))
+    stream.write(data)
+    if payload:
+        stream.write(payload)
+    stream.flush()
+
+
+def _jsonable(obj):
+    if isinstance(obj, dict):
+        return {str(k): _jsonable(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_jsonable(v) for v in obj]
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    if isinstance(obj, (np.bool_, bool)):
+        return bool(obj)
+    if isinstance(obj, (np.floating, np.integer)):
+        return obj.item()
+    if isinstance(obj, (float, int, str)) or obj is None:
+        return obj
+    return str(obj)
+
+
+class Worker:
+    def __init__(self, args: argparse.Namespace):
+        model_path = args.model or folding_env.MODEL_PATH
+        # Determine control decimation from timestep if not given explicitly.
+        probe = mujoco.MjModel.from_xml_path(model_path)
+        timestep = float(probe.opt.timestep)
+        if args.frame_skip and args.frame_skip > 0:
+            frame_skip = int(args.frame_skip)
+        else:
+            frame_skip = max(1, int(round(1.0 / (float(args.control_rate) * timestep))))
+
+        self.env = FoldingEnv(
+            model_path=model_path,
+            frame_skip=frame_skip,
+            max_episode_steps=int(args.max_episode_steps),
+            obs_mode=args.obs_mode,
+            randomize=not args.no_randomize,
+            render_mode="rgb_array" if args.render else None,
+            render_camera=args.camera_name,
+            render_size=(int(args.camera_height), int(args.camera_width)),
+        )
+        self.model = self.env.model
+        self.data = self.env.data
+        self.model_path = str(model_path)
+        self._build_joint_lists()
+
+    def _build_joint_lists(self) -> None:
+        """Collect robot joints (the 18 non-cloth joints) sorted by qpos address."""
+        m = self.model
+        entries = []
+        for j in range(m.njnt):
+            name = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, j)
+            qadr = int(m.jnt_qposadr[j])
+            if qadr < 18:
+                entries.append((qadr, name, int(m.jnt_dofadr[j])))
+        entries.sort(key=lambda e: e[0])
+        self._robot_joints = entries
+        self._robot_joint_names = [e[1] for e in entries]
+
+    def hello(self) -> dict:
+        env = self.env
+        return {
+            "type": "hello",
+            "ok": True,
+            "mujoco_version": mujoco.__version__,
+            "python_version": sys.version.split()[0],
+            "model_path": self.model_path,
+            "timestep": float(self.model.opt.timestep),
+            "frame_skip": int(env.frame_skip),
+            "dt": float(env._dt),
+            "obs_dim": int(env.observation_space.shape[0]),
+            "action_dim": int(env.action_space.shape[0]),
+            "obs_mode": env.obs_mode,
+            "robot_joint_names": list(self._robot_joint_names),
+            "arm_joint_names": list(ARM_JOINTS),
+            "arm_ctrl_low": env._arm_ctrl_low.tolist(),
+            "arm_ctrl_high": env._arm_ctrl_high.tolist(),
+            "gripper_max": float(GRIPPER_MAX),
+            "render_enabled": env.render_mode == "rgb_array",
+            "render_camera": env.render_camera,
+        }
+
+    def state(self) -> dict:
+        env = self.env
+        d = env.data
+        qpos = [float(d.qpos[e[0]]) for e in self._robot_joints]
+        qvel = [float(d.qvel[e[2]]) for e in self._robot_joints]
+        tcp_pos, tcp_z = env._get_tcp_state()
+        kp = env._get_keypoints_world()
+        return {
+            "joint_names": list(self._robot_joint_names),
+            "qpos": qpos,
+            "qvel": qvel,
+            "tcp_pos": tcp_pos.reshape(-1).tolist(),
+            "tcp_zaxis": tcp_z.reshape(-1).tolist(),
+            "cloth_keypoints": kp.reshape(-1).tolist(),
+        }
+
+    def handle(self, header: dict, payload: bytes):
+        cmd = header.get("cmd")
+        env = self.env
+        if cmd == "reset":
+            kwargs = {}
+            if "seed" in header and header["seed"] is not None:
+                kwargs["seed"] = int(header["seed"])
+            options = {}
+            if "randomize" in header and header["randomize"] is not None:
+                options["randomize"] = bool(header["randomize"])
+            obs, info = env.reset(**kwargs, options=options or None)
+            return {
+                "ok": True,
+                "obs": obs.tolist(),
+                "reward": 0.0,
+                "terminated": False,
+                "truncated": False,
+                "info": _jsonable(info),
+                "state": self.state(),
+            }, b""
+
+        if cmd == "step":
+            action = np.asarray(header.get("action", [0.0] * 14), dtype=np.float32)
+            obs, reward, terminated, truncated, info = env.step(action)
+            resp = {
+                "ok": True,
+                "obs": obs.tolist(),
+                "reward": float(reward),
+                "terminated": bool(terminated),
+                "truncated": bool(truncated),
+                "info": _jsonable(info),
+                "state": self.state(),
+            }
+            out_payload = b""
+            if header.get("render"):
+                if env.render_mode != "rgb_array":
+                    resp["image_error"] = "render not enabled (start worker with --render)"
+                else:
+                    img = env.render()
+                    if img is not None:
+                        img = np.ascontiguousarray(img, dtype=np.uint8)
+                        out_payload = img.tobytes()
+                        resp["image"] = {
+                            "height": int(img.shape[0]),
+                            "width": int(img.shape[1]),
+                            "channels": int(img.shape[2]),
+                            "encoding": "rgb8",
+                        }
+            return resp, out_payload
+
+        if cmd == "render":
+            if env.render_mode != "rgb_array":
+                return {"ok": False, "error": "render not enabled"}, b""
+            img = np.ascontiguousarray(env.render(), dtype=np.uint8)
+            return {
+                "ok": True,
+                "image": {
+                    "height": int(img.shape[0]),
+                    "width": int(img.shape[1]),
+                    "channels": int(img.shape[2]),
+                    "encoding": "rgb8",
+                },
+            }, img.tobytes()
+
+        if cmd == "close":
+            return {"ok": True, "bye": True}, b""
+
+        return {"ok": False, "error": f"unknown cmd {cmd!r}"}, b""
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="MuJoCo 4 folding simulation worker")
+    parser.add_argument("--model", default="", help="path to robot.xml (default: project robot.xml)")
+    parser.add_argument("--control-rate", type=float, default=30.0, help="control rate Hz (when frame-skip<=0)")
+    parser.add_argument("--frame-skip", type=int, default=0, help="physics substeps per control step (0=auto)")
+    parser.add_argument("--max-episode-steps", type=int, default=500)
+    parser.add_argument("--obs-mode", default="state", choices=["state", "full"])
+    parser.add_argument("--no-randomize", action="store_true", help="disable cloth reset randomization")
+    parser.add_argument("--render", action="store_true", help="enable RGB rendering")
+    parser.add_argument("--camera-name", default="overhead_camera")
+    parser.add_argument("--camera-width", type=int, default=640)
+    parser.add_argument("--camera-height", type=int, default=480)
+    args = parser.parse_args(argv)
+
+    stdin = sys.stdin.buffer
+    stdout = sys.stdout.buffer
+
+    try:
+        worker = Worker(args)
+    except Exception as exc:  # pragma: no cover - startup diagnostics
+        try:
+            send_msg(stdout, {"type": "hello", "ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        except Exception:
+            pass
+        raise
+
+    send_msg(stdout, worker.hello())
+
+    try:
+        while True:
+            msg = recv_msg(stdin)
+            if msg is None:
+                break
+            header, payload = msg
+            try:
+                resp, out_payload = worker.handle(header, payload)
+            except Exception as exc:
+                resp, out_payload = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}, b""
+            send_msg(stdout, resp, out_payload)
+            if header.get("cmd") == "close":
+                break
+    except (BrokenPipeError, KeyboardInterrupt):
+        pass
+    finally:
+        try:
+            worker.env.close()
+        except Exception:
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

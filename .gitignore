@@ -1,0 +1,16 @@
+# Python virtual environments
+.venv*/
+# Python caches
+__pycache__/
+*.pyc
+# IDE
+.idea/
+# ROS 2 / colcon build artifacts
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+# Never commit credentials / key handoff notes
+ubuntu-github-setup.md
+*.pem
+*.key
+id_rsa*

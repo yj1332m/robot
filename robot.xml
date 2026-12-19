@@ -1,0 +1,391 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mujoco model="dual_arm_folding_env">
+  <!--
+    Dual-arm clothes-folding environment (MuJoCo 4.x, real cloth simulation).
+
+    Contents:
+      * RealMan RM65-B-V dual-arm lift robot on a mobile base (fixed to the world, 18 DOFs),
+        imported from the original URDF/MJCF with 12 STL meshes in ./meshes.
+      * Floor + folding table: top surface at z = 1.02 m, x in [0.17, 0.80], y in [-0.60, 0.60].
+      * Deformable T-shirt: MuJoCo 4 <flexcomp> 2D shell (180 free vertices, 300 triangles,
+        mesh ./meshes/tshirt.obj), full vertex DOFs, membrane + bending elasticity, self-collision.
+        Resting flat at (0.28, 0, 1.022); collar toward the robot (x = 0.18), hem at x = 0.38,
+        sleeves to y = +-0.19. Grasp points on the hem corners and sleeve tips are reachable
+        top-down by both arms.
+      * Cameras: overhead_camera (top-down) and scene_camera (angled demo view).
+
+    MuJoCo 4 specifics:
+      * <elasticity> on flexes requires integrator="discrete"; Newton + tolerance 1e-6 is used.
+      * The top-level <joint damping="0"> default is required: a non-zero default joint damping
+        is rejected on flexcomp-generated slide joints. Real joints set damping explicitly.
+      * Arm/gripper position servos are tuned so the grippers track IK targets accurately and the
+        fingers can pinch a thin cloth sheet on the table (gripper kp = 3000, forcerange +-30 N).
+      * Finger geoms use contype/conaffinity="3" so they collide with cloth and table (bit 0) as
+        well as optional bit-1 grasp aids.
+
+    Keyframes: "home" (arms down, clear of table), "ready" (grippers open, 13 cm above the shirt).
+  -->
+  <compiler angle="radian" meshdir="meshes" />
+  <!-- MuJoCo 4: flex <elasticity> requires integrator="discrete"; Newton is the
+       recommended direct solver for stiff cloth + articulated robot scenes. -->
+  <option timestep="0.002" integrator="discrete" cone="elliptic" impratio="10"
+          iterations="100" solver="Newton" tolerance="1e-6" gravity="0 0 -9.81" />
+  <visual>
+    <global offwidth="1400" offheight="1200" />
+    <headlight ambient="0.24 0.24 0.24" diffuse="0.45 0.45 0.45" specular="0.1 0.1 0.1" />
+  </visual>
+  <default>
+    <joint damping="0" />
+    <geom friction="1 0.01 0.01" solref="0.005 1" solimp="0.99 0.999 1e-05" />
+    <default class="visual">
+      <geom contype="0" conaffinity="0" group="2" />
+    </default>
+    <default class="collision">
+      <geom contype="1" conaffinity="1" group="3" condim="3" priority="1" />
+    </default>
+    <default class="deco">
+      <geom contype="0" conaffinity="0" group="2" />
+    </default>
+  </default>
+  <asset>
+    <material name="arm_white" rgba="0.8 0.81 0.82 1" />
+    <material name="torso_white" rgba="0.8 0.81 0.82 1" />
+    <material name="torso_gray" rgba="0.42 0.43 0.45 1" />
+    <material name="torso_black" rgba="0.015 0.015 0.015 1" />
+    <material name="base_black" rgba="0.025 0.025 0.028 1" />
+    <material name="bumper_white" rgba="0.82 0.82 0.83 1" />
+    <material name="orange" rgba="0.95 0.33 0.05 1" />
+    <material name="aluminum" rgba="0.56 0.58 0.61 1" />
+    <material name="column_dark" rgba="0.05 0.05 0.055 1" />
+    <material name="camera_silver" rgba="0.62 0.64 0.67 1" />
+    <material name="camera_dark" rgba="0.025 0.025 0.028 1" />
+    <material name="gripper_black" rgba="0.02 0.02 0.022 1" />
+    <material name="joint_black" rgba="0.025 0.025 0.028 1" />
+    <material name="rubber" rgba="0.018 0.018 0.02 1" />
+    <material name="silver" rgba="0.68 0.7 0.73 1" />
+    <!-- Scene materials -->
+    <material name="floor_gray" rgba="0.32 0.33 0.35 1" />
+    <material name="table_top" rgba="0.78 0.74 0.68 1" />
+    <material name="table_leg" rgba="0.22 0.23 0.25 1" />
+    <material name="cloth_blue" rgba="0.16 0.38 0.78 1" />
+    <mesh name="rm65_base_link" file="rm65_base_link.STL" />
+    <mesh name="rm65_link_1" file="rm65_link_1.STL" />
+    <mesh name="rm65_link_2" file="rm65_link_2.STL" />
+    <mesh name="rm65_link_3" file="rm65_link_3.STL" />
+    <mesh name="rm65_link_4" file="rm65_link_4.STL" />
+    <mesh name="rm65_link_5" file="rm65_link_5.STL" />
+    <mesh name="rm65_link_6" file="rm65_link_6.STL" />
+    <mesh name="rm65_camera_rolink" file="rm65_camera_rolink.STL" />
+    <mesh name="rm65_camera_link" file="rm65_camera_link.STL" />
+    <mesh name="torso_lower" file="torso_lower.stl" />
+    <mesh name="torso_band" file="torso_band.stl" />
+    <mesh name="torso_upper" file="torso_upper.stl" />
+    <!-- Flat T-shirt cloth mesh (CCW triangles, metres) used by the flexcomp below -->
+    <mesh name="tshirt_mesh" file="tshirt.obj" inertia="shell" />
+  </asset>
+  <worldbody>
+    <light name="key_light" pos="2 2 3" dir="-0.6 -0.6 -1" directional="true" diffuse="0.58 0.58 0.58" specular="0.2 0.2 0.2" />
+    <light name="fill_light" pos="-2 -1 2" dir="0.8 0.4 -1" directional="true" diffuse="0.3 0.3 0.3" specular="0.2 0.2 0.2" />
+    <light name="rim_light" pos="0 -3 2" dir="0 1 -0.5" directional="true" diffuse="0.25 0.25 0.25" specular="0.2 0.2 0.2" />
+
+    <!-- ===================== Scene: floor + folding table ===================== -->
+    <!-- Robot faces +x; table top surface at z = 1.02, x in [0.17, 0.80], y in [-0.60, 0.60].
+         The front edge starts at x = 0.17: the wrist cameras reach x = 0.154 in the "home" keyframe,
+         so the arms clear the table, and the garment sits inside both arms' top-down reach. -->
+    <light name="scene_key" pos="1.2 0.8 2.6" dir="-0.4 -0.25 -1" directional="true" diffuse="0.45 0.45 0.45" specular="0.15 0.15 0.15" />
+    <geom name="floor" type="plane" pos="0 0 0" size="3 3 0.05" material="floor_gray" friction="0.8 0.01 0.001" />
+
+    <body name="table" pos="0.485 0 1.02">
+      <geom name="table_top" type="box" pos="0 0 -0.02" size="0.315 0.60 0.02" material="table_top"
+            friction="0.9 0.02 0.002" condim="4" solref="0.005 1" solimp="0.99 0.999 1e-05" />
+      <geom name="table_leg_fl" type="box" pos="0.265 0.55 -0.53" size="0.025 0.025 0.49" material="table_leg" />
+      <geom name="table_leg_fr" type="box" pos="0.265 -0.55 -0.53" size="0.025 0.025 0.49" material="table_leg" />
+      <geom name="table_leg_bl" type="box" pos="-0.265 0.55 -0.53" size="0.025 0.025 0.49" material="table_leg" />
+      <geom name="table_leg_br" type="box" pos="-0.265 -0.55 -0.53" size="0.025 0.025 0.49" material="table_leg" />
+    </body>
+
+    <!-- Cameras: top-down perception view + angled demo view -->
+    <camera name="overhead_camera" pos="0.33 0 1.70" quat="1 0 0 0" fovy="55" />
+    <camera name="scene_camera" pos="1.7979 -0.5923 2.1972" quat="0.731820 0.381003 0.260932 0.501189" fovy="45" />
+
+    <body name="base">
+      <geom name="base_white_skirt" type="box" pos="0 0 0.045" size="0.3 0.235 0.025" material="bumper_white" class="deco" />
+      <geom name="base_black_deck" type="box" pos="0 0 0.1" size="0.28 0.215 0.04" material="base_black" class="deco" />
+      <geom name="base_front_strip" type="box" pos="0.283 0 0.105" size="0.006 0.17 0.028" material="bumper_white" class="deco" />
+      <geom name="wheel_0" type="cylinder" pos="0.19 0.21 0.035" quat="0.707107 0.707107 0 0" size="0.035 0.016" material="rubber" class="deco" />
+      <geom name="wheel_1" type="cylinder" pos="0.19 -0.21 0.035" quat="0.707107 0.707107 0 0" size="0.035 0.016" material="rubber" class="deco" />
+      <geom name="wheel_2" type="cylinder" pos="-0.19 0.21 0.035" quat="0.707107 0.707107 0 0" size="0.035 0.016" material="rubber" class="deco" />
+      <geom name="wheel_3" type="cylinder" pos="-0.19 -0.21 0.035" quat="0.707107 0.707107 0 0" size="0.035 0.016" material="rubber" class="deco" />
+      <geom name="orange_latch_0" type="box" pos="0.16 0.115 0.152" size="0.022 0.01 0.01" material="orange" class="deco" />
+      <geom name="orange_latch_1" type="box" pos="0.16 -0.115 0.152" size="0.022 0.01 0.01" material="orange" class="deco" />
+      <geom name="controller_box" type="box" pos="-0.145 -0.185 0.105" size="0.06 0.032 0.036" material="silver" class="deco" />
+      <geom name="controller_vent" type="box" pos="-0.145 -0.218 0.105" size="0.04 0.002 0.024" material="column_dark" class="deco" />
+      <geom name="column" type="box" pos="-0.1 0 1" size="0.04 0.04 0.86" material="aluminum" class="deco" />
+      <geom name="column_cap" type="box" pos="-0.1 0 1.866" size="0.044 0.044 0.006" material="silver" class="deco" />
+      <geom name="column_rail_0" type="box" pos="-0.0575 0.026 1" size="0.0025 0.006 0.8" material="column_dark" class="deco" />
+      <geom name="column_rail_1" type="box" pos="-0.0575 -0.026 1" size="0.0025 0.006 0.8" material="column_dark" class="deco" />
+      <geom name="lift_carriage" type="box" pos="-0.08 0 1.33" size="0.012 0.1 0.22" material="column_dark" class="deco" />
+      <geom name="cable_0_0" type="capsule" fromto="-0.16 0.1 1.32 -0.18852 0.11574 1.29954" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_0_1" type="capsule" fromto="-0.18852 0.11574 1.29954 -0.21409 0.13023 1.27134" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_0_2" type="capsule" fromto="-0.21409 0.13023 1.27134 -0.23676 0.14344 1.23609" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_0_3" type="capsule" fromto="-0.23676 0.14344 1.23609 -0.25656 0.15536 1.1945" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_0_4" type="capsule" fromto="-0.25656 0.15536 1.1945 -0.27351 0.16597 1.14725" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_0_5" type="capsule" fromto="-0.27351 0.16597 1.14725 -0.28766 0.17526 1.09503" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_0_6" type="capsule" fromto="-0.28766 0.17526 1.09503 -0.29904 0.18321 1.03855" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_0_7" type="capsule" fromto="-0.29904 0.18321 1.03855 -0.30768 0.1898 0.97848" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_0_8" type="capsule" fromto="-0.30768 0.1898 0.97848 -0.31361 0.19501 0.91553" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_0_9" type="capsule" fromto="-0.31361 0.19501 0.91553 -0.31687 0.19884 0.85039" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_0_10" type="capsule" fromto="-0.31687 0.19884 0.85039 -0.3175 0.20125 0.78375" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_0_11" type="capsule" fromto="-0.3175 0.20125 0.78375 -0.31552 0.20224 0.7163" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_0_12" type="capsule" fromto="-0.31552 0.20224 0.7163 -0.31097 0.20179 0.64874" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_0_13" type="capsule" fromto="-0.31097 0.20179 0.64874 -0.30389 0.19987 0.58177" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_0_14" type="capsule" fromto="-0.30389 0.19987 0.58177 -0.29431 0.19648 0.51606" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_0_15" type="capsule" fromto="-0.29431 0.19648 0.51606 -0.28225 0.1916 0.45232" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_0_16" type="capsule" fromto="-0.28225 0.1916 0.45232 -0.26777 0.18521 0.39124" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_0_17" type="capsule" fromto="-0.26777 0.18521 0.39124 -0.25088 0.17729 0.33352" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_0_18" type="capsule" fromto="-0.25088 0.17729 0.33352 -0.23162 0.16782 0.27984" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_0_19" type="capsule" fromto="-0.23162 0.16782 0.27984 -0.21004 0.1568 0.23089" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_0_20" type="capsule" fromto="-0.21004 0.1568 0.23089 -0.18615 0.1442 0.18738" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_0_21" type="capsule" fromto="-0.18615 0.1442 0.18738 -0.16 0.13 0.15" size="0.014" material="rubber" class="deco" />
+      <geom name="cable_1_0" type="capsule" fromto="-0.14 0.04 1.3 -0.15686 0.03194 1.2638" size="0.006" material="rubber" class="deco" />
+      <geom name="cable_1_1" type="capsule" fromto="-0.15686 0.03194 1.2638 -0.17201 0.02415 1.22364" size="0.006" material="rubber" class="deco" />
+      <geom name="cable_1_2" type="capsule" fromto="-0.17201 0.02415 1.22364 -0.18545 0.01662 1.17988" size="0.006" material="rubber" class="deco" />
+      <geom name="cable_1_3" type="capsule" fromto="-0.18545 0.01662 1.17988 -0.19721 0.00938 1.13289" size="0.006" material="rubber" class="deco" />
+      <geom name="cable_1_4" type="capsule" fromto="-0.19721 0.00938 1.13289 -0.20729 0.00242 1.08306" size="0.006" material="rubber" class="deco" />
+      <geom name="cable_1_5" type="capsule" fromto="-0.20729 0.00242 1.08306 -0.21573 -0.00422 1.03074" size="0.006" material="rubber" class="deco" />
+      <geom name="cable_1_6" type="capsule" fromto="-0.21573 -0.00422 1.03074 -0.22254 -0.01055 0.97632" size="0.006" material="rubber" class="deco" />
+      <geom name="cable_1_7" type="capsule" fromto="-0.22254 -0.01055 0.97632 -0.22772 -0.01656 0.92017" size="0.006" material="rubber" class="deco" />
+      <geom name="cable_1_8" type="capsule" fromto="-0.22772 -0.01656 0.92017 -0.23131 -0.02223 0.86264" size="0.006" material="rubber" class="deco" />
+      <geom name="cable_1_9" type="capsule" fromto="-0.23131 -0.02223 0.86264 -0.23331 -0.02754 0.80413" size="0.006" material="rubber" class="deco" />
+      <geom name="cable_1_10" type="capsule" fromto="-0.23331 -0.02754 0.80413 -0.23375 -0.0325 0.745" size="0.006" material="rubber" class="deco" />
+      <geom name="cable_1_11" type="capsule" fromto="-0.23375 -0.0325 0.745 -0.23264 -0.03708 0.68562" size="0.006" material="rubber" class="deco" />
+      <geom name="cable_1_12" type="capsule" fromto="-0.23264 -0.03708 0.68562 -0.22999 -0.04129 0.62636" size="0.006" material="rubber" class="deco" />
+      <geom name="cable_1_13" type="capsule" fromto="-0.22999 -0.04129 0.62636 -0.22583 -0.04509 0.5676" size="0.006" material="rubber" class="deco" />
+      <geom name="cable_1_14" type="capsule" fromto="-0.22583 -0.04509 0.5676 -0.22017 -0.0485 0.50971" size="0.006" material="rubber" class="deco" />
+      <geom name="cable_1_15" type="capsule" fromto="-0.22017 -0.0485 0.50971 -0.21303 -0.05148 0.45306" size="0.006" material="rubber" class="deco" />
+      <geom name="cable_1_16" type="capsule" fromto="-0.21303 -0.05148 0.45306 -0.20442 -0.05404 0.39802" size="0.006" material="rubber" class="deco" />
+      <geom name="cable_1_17" type="capsule" fromto="-0.20442 -0.05404 0.39802 -0.19437 -0.05615 0.34496" size="0.006" material="rubber" class="deco" />
+      <geom name="cable_1_18" type="capsule" fromto="-0.19437 -0.05615 0.34496 -0.18288 -0.05782 0.29426" size="0.006" material="rubber" class="deco" />
+      <geom name="cable_1_19" type="capsule" fromto="-0.18288 -0.05782 0.29426 -0.16998 -0.05902 0.24628" size="0.006" material="rubber" class="deco" />
+      <geom name="cable_1_20" type="capsule" fromto="-0.16998 -0.05902 0.24628 -0.15568 -0.05975 0.2014" size="0.006" material="rubber" class="deco" />
+      <geom name="cable_1_21" type="capsule" fromto="-0.15568 -0.05975 0.2014 -0.14 -0.06 0.16" size="0.006" material="rubber" class="deco" />
+      <body name="torso" pos="0 0 1.12" quat="1 0 0 0">
+        <geom name="torso_lower_geom" type="mesh" mesh="torso_lower" material="torso_gray" class="deco" />
+        <geom name="torso_band_geom" type="mesh" mesh="torso_band" material="torso_black" class="deco" />
+        <geom name="torso_upper_geom" type="mesh" mesh="torso_upper" material="torso_white" class="deco" />
+        <geom name="torso_top_plate" type="box" pos="0 0 0.454" size="0.08 0.14 0.006" material="torso_gray" class="deco" />
+        <geom name="torso_mount_bracket" type="box" pos="-0.06 0 -0.025" size="0.055 0.1 0.025" material="column_dark" class="deco" />
+        <body name="right_arm_base" pos="0 -0.09 0.3" quat="0.5 0.5 -0.5 0.5">
+          <inertial pos="-0.00049987 -0.000052709 0.060019" quat="1 0 0 0" mass="1.862" diaginertia="0.0017232 0.0017051 0.00090158" />
+          <geom name="right_base_link_collision" pos="0 0 0" quat="1.0 0.0 0.0 0.0" type="mesh" mesh="rm65_base_link" contype="1" conaffinity="1" group="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+          <geom name="right_base_link_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="arm_white" type="mesh" mesh="rm65_base_link" contype="0" conaffinity="0" group="2" />
+          <body name="right_link_1" pos="0 0 0.2405" quat="1.0 0.0 0.0 0.0">
+            <joint name="right_arm_joint_1" type="hinge" ref="0.0" range="-3.106 3.106" axis="0 0 1" damping="0.1" />
+            <inertial pos="0.000941 0.007803 -0.10744" quat="1.0 0.0 0.0 0.0" mass="1.51" diaginertia="0.002662223 0.002331685 0.001663712" />
+            <geom name="right_link_1_collision" pos="0 0 0" quat="1.0 0.0 0.0 0.0" type="mesh" mesh="rm65_link_1" contype="1" conaffinity="1" group="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+            <geom name="right_link_1_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="arm_white" type="mesh" mesh="rm65_link_1" contype="0" conaffinity="0" group="2" />
+            <body name="right_link_2" pos="0 0 0" quat="0.4999981633974483 0.49999999999662686 -0.49999999999662686 0.5000018366025516">
+              <joint name="right_arm_joint_2" type="hinge" ref="0.0" range="-2.2689 2.2689" axis="0 0 1" damping="0.1" />
+              <inertial pos="0.183722 0.000103 -0.001665" quat="1.0 0.0 0.0 0.0" mass="1.653" diaginertia="0.001706953 0.014713776 0.014239805" />
+              <geom name="right_link_2_collision" pos="0 0 0" quat="1.0 0.0 0.0 0.0" type="mesh" mesh="rm65_link_2" contype="1" conaffinity="1" group="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+              <geom name="right_link_2_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="arm_white" type="mesh" mesh="rm65_link_2" contype="0" conaffinity="0" group="2" />
+              <body name="right_link_3" pos="0.256 0 0" quat="0.7071054825112363 0.0 0.0 0.7071080798594735">
+                <joint name="right_arm_joint_3" type="hinge" ref="0.0" range="-2.356 2.356" axis="0 0 1" damping="0.1" />
+                <inertial pos="0.000029 -0.090105 0.004039" quat="1.0 0.0 0.0 0.0" mass="0.726" diaginertia="0.001350874 0.000360021 0.001331598" />
+                <geom name="right_link_3_collision" pos="0 0 0" quat="1.0 0.0 0.0 0.0" type="mesh" mesh="rm65_link_3" contype="1" conaffinity="1" group="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+                <geom name="right_link_3_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="arm_white" type="mesh" mesh="rm65_link_3" contype="0" conaffinity="0" group="2" />
+                <body name="right_link_4" pos="0 -0.21 0" quat="0.7071054825112363 0.7071080798594735 0.0 0.0">
+                  <joint name="right_arm_joint_4" type="hinge" ref="0.0" range="-3.106 3.106" axis="0 0 1" damping="0.1" />
+                  <inertial pos="0.000007 -0.009486 -0.008041" quat="1.0 0.0 0.0 0.0" mass="0.671" diaginertia="0.000690221 0.000552834 0.000425835" />
+                  <geom name="right_link_4_collision" pos="0 0 0" quat="1.0 0.0 0.0 0.0" type="mesh" mesh="rm65_link_4" contype="1" conaffinity="1" group="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+                  <geom name="right_link_4_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="arm_white" type="mesh" mesh="rm65_link_4" contype="0" conaffinity="0" group="2" />
+                  <body name="right_link_5" pos="0 0 0" quat="0.7071054825112363 -0.7071080798594735 0.0 0.0">
+                    <joint name="right_arm_joint_5" type="hinge" ref="0.0" range="-2.234 2.234" axis="0 0 1" damping="0.1" />
+                    <inertial pos="0.000032 -0.083769 0.002326" quat="1.0 0.0 0.0 0.0" mass="0.647" diaginertia="0.000834052 0.000281767 0.000821714" />
+                    <geom name="right_link_5_collision" pos="0 0 0" quat="1.0 0.0 0.0 0.0" type="mesh" mesh="rm65_link_5" contype="1" conaffinity="1" group="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+                    <geom name="right_link_5_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="arm_white" type="mesh" mesh="rm65_link_5" contype="0" conaffinity="0" group="2" />
+                    <body name="right_link_6" pos="0 -0.16748 0" quat="0.7071054825112363 0.7071080798594735 0.0 0.0">
+                      <joint name="right_arm_joint_6" type="hinge" ref="0.0" range="-6.28 6.28" axis="0 0 1" damping="0.1" />
+                      <inertial pos="-0.000569 0.00029 -0.010569" quat="1.0 0.0 0.0 0.0" mass="0.14434" diaginertia="3.043e-05 3.604e-05 5.52e-05" />
+                      <geom name="right_link_6_collision" pos="0 0 0" quat="1.0 0.0 0.0 0.0" type="mesh" mesh="rm65_link_6" contype="1" conaffinity="1" group="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+                      <geom name="right_link_6_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="arm_white" type="mesh" mesh="rm65_link_6" contype="0" conaffinity="0" group="2" />
+                      <body name="right_camera_rolink" pos="-0.033 -0.0085 -0.03688" quat="-0.49960351617505555 0.5003980048179081 0.4996016781071802 0.5003961696818502">
+                        <joint name="right_camera_joint" type="hinge" ref="0.0" range="0 1.05" axis="0 0 1" damping="0.2" />
+                        <inertial pos="0.0080749 -0.044495 0.0085055" quat="1.0 0.0 0.0 0.0" mass="0.019695" diaginertia="1.5115e-05 2.7638e-06 1.399e-05" />
+                        <geom name="right_camera_rolink_collision" pos="0 0 0" quat="1.0 0.0 0.0 0.0" type="mesh" mesh="rm65_camera_rolink" contype="1" conaffinity="1" group="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+                        <geom name="right_camera_rolink_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="camera_silver" type="mesh" mesh="rm65_camera_rolink" contype="0" conaffinity="0" group="2" />
+                        <body name="right_camera_link" pos="0.029031 -0.10022 -0.0005" quat="0.7071054825112363 0.0 0.7071080798594735 0.0">
+                          <inertial pos="-0.009 -1.1052E-09 -0.011436" quat="1.0 0.0 0.0 0.0" mass="0.03915" diaginertia="7.2029e-06 7.199e-06 1.1014e-05" />
+                          <geom name="right_camera_link_collision" pos="0 0 0" quat="1.0 0.0 0.0 0.0" type="mesh" mesh="rm65_camera_link" contype="1" conaffinity="1" group="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+                          <geom name="right_camera_link_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="camera_dark" type="mesh" mesh="rm65_camera_link" contype="0" conaffinity="0" group="2" />
+                        </body>
+                      </body>
+                      <geom name="right_joint_6_band" type="cylinder" pos="0 0 0" size="0.038 0.012" material="joint_black" class="deco" />
+                      <body name="right_gripper_base" pos="0 0 0.03" quat="1 0 0 0">
+                        <geom name="right_gripper_mount" type="box" pos="0 0 0.004" size="0.034 0.034 0.004" material="silver" class="deco" />
+                        <geom name="right_gripper_palm" type="box" pos="0 0 0.02" size="0.028 0.045 0.014" material="gripper_black" group="2" contype="1" conaffinity="1" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+                        <body name="right_gripper_finger_1" pos="0 0.04 0" quat="1 0 0 0">
+                          <joint name="right_gripper_joint_1" type="slide" axis="0 -1 0" range="0 0.034" damping="0.5" />
+                          <geom name="right_gripper_finger_1_geom" type="box" pos="0 0 0.047" size="0.016 0.0055 0.042" material="gripper_black" group="2" contype="3" conaffinity="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+                        </body>
+                        <body name="right_gripper_finger_2" pos="0 -0.04 0" quat="1 0 0 0">
+                          <joint name="right_gripper_joint_2" type="slide" axis="0 1 0" range="0 0.034" damping="0.5" />
+                          <geom name="right_gripper_finger_2_geom" type="box" pos="0 0 0.047" size="0.016 0.0055 0.042" material="gripper_black" group="2" contype="3" conaffinity="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+                        </body>
+                        <site name="right_grasp_site" pos="0 0 0.085" size="0.006" rgba="1 0.1 0.1 1" />
+                      </body>
+                    </body>
+                    <geom name="right_joint_5_band" type="cylinder" pos="0 0 0" size="0.04 0.012" material="joint_black" class="deco" />
+                  </body>
+                  <geom name="right_joint_4_band" type="cylinder" pos="0 0 0" size="0.04 0.012" material="joint_black" class="deco" />
+                </body>
+                <geom name="right_joint_3_band" type="cylinder" pos="0 0 0" size="0.044 0.012" material="joint_black" class="deco" />
+              </body>
+              <geom name="right_joint_2_band" type="cylinder" pos="0 0 0" size="0.048 0.012" material="joint_black" class="deco" />
+            </body>
+            <geom name="right_joint_1_band" type="cylinder" pos="0 0 0" size="0.05 0.012" material="joint_black" class="deco" />
+          </body>
+        </body>
+        <body name="left_arm_base" pos="0 0.09 0.3" quat="-0.5 0.5 0.5 0.5">
+          <inertial pos="-0.00049987 -0.000052709 0.060019" quat="1 0 0 0" mass="1.862" diaginertia="0.0017232 0.0017051 0.00090158" />
+          <geom name="left_base_link_collision" pos="0 0 0" quat="1.0 0.0 0.0 0.0" type="mesh" mesh="rm65_base_link" contype="1" conaffinity="1" group="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+          <geom name="left_base_link_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="arm_white" type="mesh" mesh="rm65_base_link" contype="0" conaffinity="0" group="2" />
+          <body name="left_link_1" pos="0 0 0.2405" quat="1.0 0.0 0.0 0.0">
+            <joint name="left_arm_joint_1" type="hinge" ref="0.0" range="-3.106 3.106" axis="0 0 1" damping="0.1" />
+            <inertial pos="0.000941 0.007803 -0.10744" quat="1.0 0.0 0.0 0.0" mass="1.51" diaginertia="0.002662223 0.002331685 0.001663712" />
+            <geom name="left_link_1_collision" pos="0 0 0" quat="1.0 0.0 0.0 0.0" type="mesh" mesh="rm65_link_1" contype="1" conaffinity="1" group="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+            <geom name="left_link_1_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="arm_white" type="mesh" mesh="rm65_link_1" contype="0" conaffinity="0" group="2" />
+            <body name="left_link_2" pos="0 0 0" quat="0.4999981633974483 0.49999999999662686 -0.49999999999662686 0.5000018366025516">
+              <joint name="left_arm_joint_2" type="hinge" ref="0.0" range="-2.2689 2.2689" axis="0 0 1" damping="0.1" />
+              <inertial pos="0.183722 0.000103 -0.001665" quat="1.0 0.0 0.0 0.0" mass="1.653" diaginertia="0.001706953 0.014713776 0.014239805" />
+              <geom name="left_link_2_collision" pos="0 0 0" quat="1.0 0.0 0.0 0.0" type="mesh" mesh="rm65_link_2" contype="1" conaffinity="1" group="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+              <geom name="left_link_2_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="arm_white" type="mesh" mesh="rm65_link_2" contype="0" conaffinity="0" group="2" />
+              <body name="left_link_3" pos="0.256 0 0" quat="0.7071054825112363 0.0 0.0 0.7071080798594735">
+                <joint name="left_arm_joint_3" type="hinge" ref="0.0" range="-2.356 2.356" axis="0 0 1" damping="0.1" />
+                <inertial pos="0.000029 -0.090105 0.004039" quat="1.0 0.0 0.0 0.0" mass="0.726" diaginertia="0.001350874 0.000360021 0.001331598" />
+                <geom name="left_link_3_collision" pos="0 0 0" quat="1.0 0.0 0.0 0.0" type="mesh" mesh="rm65_link_3" contype="1" conaffinity="1" group="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+                <geom name="left_link_3_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="arm_white" type="mesh" mesh="rm65_link_3" contype="0" conaffinity="0" group="2" />
+                <body name="left_link_4" pos="0 -0.21 0" quat="0.7071054825112363 0.7071080798594735 0.0 0.0">
+                  <joint name="left_arm_joint_4" type="hinge" ref="0.0" range="-3.106 3.106" axis="0 0 1" damping="0.1" />
+                  <inertial pos="0.000007 -0.009486 -0.008041" quat="1.0 0.0 0.0 0.0" mass="0.671" diaginertia="0.000690221 0.000552834 0.000425835" />
+                  <geom name="left_link_4_collision" pos="0 0 0" quat="1.0 0.0 0.0 0.0" type="mesh" mesh="rm65_link_4" contype="1" conaffinity="1" group="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+                  <geom name="left_link_4_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="arm_white" type="mesh" mesh="rm65_link_4" contype="0" conaffinity="0" group="2" />
+                  <body name="left_link_5" pos="0 0 0" quat="0.7071054825112363 -0.7071080798594735 0.0 0.0">
+                    <joint name="left_arm_joint_5" type="hinge" ref="0.0" range="-2.234 2.234" axis="0 0 1" damping="0.1" />
+                    <inertial pos="0.000032 -0.083769 0.002326" quat="1.0 0.0 0.0 0.0" mass="0.647" diaginertia="0.000834052 0.000281767 0.000821714" />
+                    <geom name="left_link_5_collision" pos="0 0 0" quat="1.0 0.0 0.0 0.0" type="mesh" mesh="rm65_link_5" contype="1" conaffinity="1" group="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+                    <geom name="left_link_5_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="arm_white" type="mesh" mesh="rm65_link_5" contype="0" conaffinity="0" group="2" />
+                    <body name="left_link_6" pos="0 -0.16748 0" quat="0.7071054825112363 0.7071080798594735 0.0 0.0">
+                      <joint name="left_arm_joint_6" type="hinge" ref="0.0" range="-6.28 6.28" axis="0 0 1" damping="0.1" />
+                      <inertial pos="-0.000569 0.00029 -0.010569" quat="1.0 0.0 0.0 0.0" mass="0.14434" diaginertia="3.043e-05 3.604e-05 5.52e-05" />
+                      <geom name="left_link_6_collision" pos="0 0 0" quat="1.0 0.0 0.0 0.0" type="mesh" mesh="rm65_link_6" contype="1" conaffinity="1" group="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+                      <geom name="left_link_6_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="arm_white" type="mesh" mesh="rm65_link_6" contype="0" conaffinity="0" group="2" />
+                      <body name="left_camera_rolink" pos="-0.033 -0.0085 -0.03688" quat="-0.49960351617505555 0.5003980048179081 0.4996016781071802 0.5003961696818502">
+                        <joint name="left_camera_joint" type="hinge" ref="0.0" range="0 1.05" axis="0 0 1" damping="0.2" />
+                        <inertial pos="0.0080749 -0.044495 0.0085055" quat="1.0 0.0 0.0 0.0" mass="0.019695" diaginertia="1.5115e-05 2.7638e-06 1.399e-05" />
+                        <geom name="left_camera_rolink_collision" pos="0 0 0" quat="1.0 0.0 0.0 0.0" type="mesh" mesh="rm65_camera_rolink" contype="1" conaffinity="1" group="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+                        <geom name="left_camera_rolink_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="camera_silver" type="mesh" mesh="rm65_camera_rolink" contype="0" conaffinity="0" group="2" />
+                        <body name="left_camera_link" pos="0.029031 -0.10022 -0.0005" quat="0.7071054825112363 0.0 0.7071080798594735 0.0">
+                          <inertial pos="-0.009 -1.1052E-09 -0.011436" quat="1.0 0.0 0.0 0.0" mass="0.03915" diaginertia="7.2029e-06 7.199e-06 1.1014e-05" />
+                          <geom name="left_camera_link_collision" pos="0 0 0" quat="1.0 0.0 0.0 0.0" type="mesh" mesh="rm65_camera_link" contype="1" conaffinity="1" group="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+                          <geom name="left_camera_link_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="camera_dark" type="mesh" mesh="rm65_camera_link" contype="0" conaffinity="0" group="2" />
+                        </body>
+                      </body>
+                      <geom name="left_joint_6_band" type="cylinder" pos="0 0 0" size="0.038 0.012" material="joint_black" class="deco" />
+                      <body name="left_gripper_base" pos="0 0 0.03" quat="1 0 0 0">
+                        <geom name="left_gripper_mount" type="box" pos="0 0 0.004" size="0.034 0.034 0.004" material="silver" class="deco" />
+                        <geom name="left_gripper_palm" type="box" pos="0 0 0.02" size="0.028 0.045 0.014" material="gripper_black" group="2" contype="1" conaffinity="1" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+                        <body name="left_gripper_finger_1" pos="0 0.04 0" quat="1 0 0 0">
+                          <joint name="left_gripper_joint_1" type="slide" axis="0 -1 0" range="0 0.034" damping="0.5" />
+                          <geom name="left_gripper_finger_1_geom" type="box" pos="0 0 0.047" size="0.016 0.0055 0.042" material="gripper_black" group="2" contype="3" conaffinity="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+                        </body>
+                        <body name="left_gripper_finger_2" pos="0 -0.04 0" quat="1 0 0 0">
+                          <joint name="left_gripper_joint_2" type="slide" axis="0 1 0" range="0 0.034" damping="0.5" />
+                          <geom name="left_gripper_finger_2_geom" type="box" pos="0 0 0.047" size="0.016 0.0055 0.042" material="gripper_black" group="2" contype="3" conaffinity="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
+                        </body>
+                        <site name="left_grasp_site" pos="0 0 0.085" size="0.006" rgba="1 0.1 0.1 1" />
+                      </body>
+                    </body>
+                    <geom name="left_joint_5_band" type="cylinder" pos="0 0 0" size="0.04 0.012" material="joint_black" class="deco" />
+                  </body>
+                  <geom name="left_joint_4_band" type="cylinder" pos="0 0 0" size="0.04 0.012" material="joint_black" class="deco" />
+                </body>
+                <geom name="left_joint_3_band" type="cylinder" pos="0 0 0" size="0.044 0.012" material="joint_black" class="deco" />
+              </body>
+              <geom name="left_joint_2_band" type="cylinder" pos="0 0 0" size="0.048 0.012" material="joint_black" class="deco" />
+            </body>
+            <geom name="left_joint_1_band" type="cylinder" pos="0 0 0" size="0.05 0.012" material="joint_black" class="deco" />
+          </body>
+        </body>
+      </body>
+    </body>
+
+    <!-- ===================== Scene: deformable T-shirt (real cloth) ===================== -->
+    <!-- MuJoCo 4 2D flexcomp, simulated as a thin elastic shell with real cloth physics:
+         - local mesh: body x [-0.10, 0.10], y [-0.11, 0.11]; sleeves x [-0.10, 0.0], |y| [0.11, 0.19]
+         - placed at (0.28, 0, 1.022): collar toward the robot (x = 0.18), hem away (x = 0.38);
+           initial z = table top (1.02) + collision radius (0.0015) + 0.5 mm clearance
+         - full vertex DOFs (dof="full"), membrane + bending elasticity via <elasticity>,
+           self-collision enabled so sleeves/hem can fold onto the body. -->
+    <flexcomp name="tshirt" type="mesh" mesh="tshirt_mesh" dim="2" dof="full"
+              pos="0.28 0 1.022" radius="0.0015" mass="0.12" material="cloth_blue" flatskin="false">
+      <elasticity young="6e5" poisson="0.3" thickness="0.0015" elastic2d="both" damping="0.01" />
+      <contact selfcollide="auto" contype="1" conaffinity="1" condim="4"
+               friction="1.2 0.05 0.005" priority="1"
+               solref="0.004 1" solimp="0.95 0.99 0.001" />
+    </flexcomp>
+
+  </worldbody>
+  <actuator>
+    <position name="right_arm_joint_1_pos" joint="right_arm_joint_1" kp="900" kv="90" ctrlrange="-3.106 3.106" forcerange="-120 120" />
+    <position name="right_arm_joint_2_pos" joint="right_arm_joint_2" kp="900" kv="90" ctrlrange="-2.2689 2.2689" forcerange="-120 120" />
+    <position name="right_arm_joint_3_pos" joint="right_arm_joint_3" kp="600" kv="60" ctrlrange="-2.356 2.356" forcerange="-60 60" />
+    <position name="right_arm_joint_4_pos" joint="right_arm_joint_4" kp="300" kv="30" ctrlrange="-3.106 3.106" forcerange="-20 20" />
+    <position name="right_arm_joint_5_pos" joint="right_arm_joint_5" kp="300" kv="30" ctrlrange="-2.234 2.234" forcerange="-20 20" />
+    <position name="right_arm_joint_6_pos" joint="right_arm_joint_6" kp="180" kv="18" ctrlrange="-6.28 6.28" forcerange="-20 20" />
+    <position name="right_camera_joint_pos" joint="right_camera_joint" kp="5" kv="0.2" ctrlrange="0 1.05" forcerange="-0.4 0.4" />
+    <position name="right_gripper_joint_1_pos" joint="right_gripper_joint_1" kp="3000" kv="40" ctrlrange="0 0.034" forcerange="-30 30" />
+    <position name="right_gripper_joint_2_pos" joint="right_gripper_joint_2" kp="3000" kv="40" ctrlrange="0 0.034" forcerange="-30 30" />
+    <position name="left_arm_joint_1_pos" joint="left_arm_joint_1" kp="900" kv="90" ctrlrange="-3.106 3.106" forcerange="-120 120" />
+    <position name="left_arm_joint_2_pos" joint="left_arm_joint_2" kp="900" kv="90" ctrlrange="-2.2689 2.2689" forcerange="-120 120" />
+    <position name="left_arm_joint_3_pos" joint="left_arm_joint_3" kp="600" kv="60" ctrlrange="-2.356 2.356" forcerange="-60 60" />
+    <position name="left_arm_joint_4_pos" joint="left_arm_joint_4" kp="300" kv="30" ctrlrange="-3.106 3.106" forcerange="-20 20" />
+    <position name="left_arm_joint_5_pos" joint="left_arm_joint_5" kp="300" kv="30" ctrlrange="-2.234 2.234" forcerange="-20 20" />
+    <position name="left_arm_joint_6_pos" joint="left_arm_joint_6" kp="180" kv="18" ctrlrange="-6.28 6.28" forcerange="-20 20" />
+    <position name="left_camera_joint_pos" joint="left_camera_joint" kp="5" kv="0.2" ctrlrange="0 1.05" forcerange="-0.4 0.4" />
+    <position name="left_gripper_joint_1_pos" joint="left_gripper_joint_1" kp="3000" kv="40" ctrlrange="0 0.034" forcerange="-30 30" />
+    <position name="left_gripper_joint_2_pos" joint="left_gripper_joint_2" kp="3000" kv="40" ctrlrange="0 0.034" forcerange="-30 30" />
+  </actuator>
+  <contact>
+    <exclude body1="right_arm_base" body2="right_link_1" />
+    <exclude body1="right_link_1" body2="right_link_2" />
+    <exclude body1="right_link_2" body2="right_link_3" />
+    <exclude body1="right_link_3" body2="right_link_4" />
+    <exclude body1="right_link_4" body2="right_link_5" />
+    <exclude body1="right_link_5" body2="right_link_6" />
+    <exclude body1="right_link_6" body2="right_camera_rolink" />
+    <exclude body1="right_camera_rolink" body2="right_camera_link" />
+    <exclude body1="right_link_6" body2="right_gripper_base" />
+    <exclude body1="right_gripper_base" body2="right_gripper_finger_1" />
+    <exclude body1="right_gripper_base" body2="right_gripper_finger_2" />
+    <exclude body1="left_arm_base" body2="left_link_1" />
+    <exclude body1="left_link_1" body2="left_link_2" />
+    <exclude body1="left_link_2" body2="left_link_3" />
+    <exclude body1="left_link_3" body2="left_link_4" />
+    <exclude body1="left_link_4" body2="left_link_5" />
+    <exclude body1="left_link_5" body2="left_link_6" />
+    <exclude body1="left_link_6" body2="left_camera_rolink" />
+    <exclude body1="left_camera_rolink" body2="left_camera_link" />
+    <exclude body1="left_link_6" body2="left_gripper_base" />
+    <exclude body1="left_gripper_base" body2="left_gripper_finger_1" />
+    <exclude body1="left_gripper_base" body2="left_gripper_finger_2" />
+  </contact>
+  <keyframe>
+    <!-- 18 robot joint values (right arm 6, camera, 2 grippers, left arm 6, camera, 2 grippers).
+         The 540 cloth DOFs (180 unpinned vertices x 3 slides) are zero-padded by MuJoCo -> flat T-shirt. -->
+    <!-- home: arms hanging beside the base, clear of the table; safe initial state. -->
+    <key name="home" qpos="0 0.7 1.8 0 -0.93 -1.5708 0 0 0 0 0.7 1.8 0 -0.93 1.5708 0 0 0" ctrl="0 0.7 1.8 0 -0.93 -1.5708 0 0 0 0 0.7 1.8 0 -0.93 1.5708 0 0 0" />
+    <!-- ready: both grippers hovering 13 cm above the T-shirt, pointing straight down (open). -->
+    <key name="ready" qpos="1.6153 1.5003 1.5224 1.615 -1.5761 -0.1188 0 0 0 -1.6153 1.5003 1.5223 -1.615 -1.5761 3.2604 0 0 0" ctrl="1.6153 1.5003 1.5224 1.615 -1.5761 -0.1188 0 0 0 -1.6153 1.5003 1.5223 -1.615 -1.5761 3.2604 0 0 0" />
+  </keyframe>
+</mujoco>
