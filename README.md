@@ -101,6 +101,25 @@ msg.points = [pt]
 ```
 节点参数在 `ros2_ws/src/folding_sim/config/folding_sim.yaml`（`control_rate`、`randomize`、`auto_reset`、`max_episode_steps`、`camera_fps`、`image_width/height`、话题名、`worker_python`/`model` 等）。
 
+### 模拟 VR 桥接节点（`folding_teleop/mock_vr_bridge_node`，无 VR 硬件测试用）
+
+模拟 `vr_bridge_node`，按 30 Hz 发布 `/vr/right_controller/pose`、`/vr/left_controller/pose`、`/vr/inputs`、`/vr/status`，用终端键盘控制（必须在交互终端里运行）：
+
+```bash
+ros2 run folding_teleop mock_vr_bridge_node
+```
+
+| 按键 | 作用 |
+|---|---|
+| 右手柄：`W`/`S` 前/后(+x/-x)、`A`/`D` 左/右(+y/-y)、`Q`/`E` 上/下(+z/-z) | 移动右手柄（相对当前 clutch 参考） |
+| 左手柄：`I`/`K` 前/后、`J`/`L` 左/右、`U`/`O` 上/下 | 移动左手柄 |
+| `G` / `H` | 切换右 / 左 clutch（握持键，按下后才能跟随；再按一次松开） |
+| `Z` / `X` | 切换右 / 左夹爪（闭 ↔ 开，对应 trigger 1/0） |
+| `R` | 发布 `/sim/reset` 重置仿真并松开 clutch |
+| `Ctrl+C`（或关闭 stdin） | 退出 |
+
+参数：`publish_rate=30.0`、`move_speed=0.12`（m/s）、`key_hold_time=0.10`（s）、`vr_to_robot_matrix`（与 `vr_retarget_node` 保持一致）。
+
 ### 机械臂执行节点（`folding_control/arm_controller_node`）
 
 每条臂一个实例（参数 `arm: left|right`，可用 launch 同时启动左右两个）：

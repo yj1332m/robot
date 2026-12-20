@@ -209,6 +209,9 @@ class ArmControllerNode(Node):
         self._q_cmd: Optional[np.ndarray] = None
         self._target_pos: Optional[np.ndarray] = None
         self._target_R: Optional[np.ndarray] = None
+        self._last_target_pos: Optional[np.ndarray] = None
+        self._last_target_R: Optional[np.ndarray] = None
+        self._last_cmd_reached = False
         self._last_status = ""
         self._last_status_log_time = 0.0
         self._dt = 1.0 / self._control_rate
@@ -232,8 +235,10 @@ class ArmControllerNode(Node):
             "control_rate": 30.0,
             "damping": 0.05,
             "orientation_weight": 0.8,
-            "ik_iterations": 12,
+            "ik_iterations": 20,
             "ik_step_limit": 0.2,
+            "ik_pos_tolerance": 1e-4,
+            "ik_rot_tolerance": 1e-4,
             "position_tolerance": 0.01,
             "orientation_tolerance": 0.05,
             "error_position_tolerance": 0.15,
@@ -257,6 +262,8 @@ class ArmControllerNode(Node):
         self._orientation_weight = max(0.0, float(gp("orientation_weight").value))
         self._ik_iterations = max(1, int(gp("ik_iterations").value))
         self._ik_step_limit = max(1e-3, float(gp("ik_step_limit").value))
+        self._ik_pos_tol = max(1e-7, float(gp("ik_pos_tolerance").value))
+        self._ik_rot_tol = max(1e-7, float(gp("ik_rot_tolerance").value))
         self._pos_tol = float(gp("position_tolerance").value)
         self._rot_tol = float(gp("orientation_tolerance").value)
         self._err_pos_tol = float(gp("error_position_tolerance").value)
@@ -305,7 +312,7 @@ class ArmControllerNode(Node):
             er = rotation_error(R_target, R)
             ep_n = float(np.linalg.norm(ep))
             er_n = float(np.linalg.norm(er))
-            if ep_n <= self._pos_tol and er_n <= self._rot_tol:
+            if ep_n <= self._ik_pos_tol and er_n <= self._ik_rot_tol:
                 converged = True
                 break
             w = self._orientation_weight
@@ -326,7 +333,7 @@ class ArmControllerNode(Node):
         p, R, _J = fk_jac_arm(self._arm, q)
         ep_n = float(np.linalg.norm(p_target - p))
         er_n = float(np.linalg.norm(rotation_error(R_target, R)))
-        if ep_n <= self._pos_tol and er_n <= self._rot_tol:
+        if ep_n <= self._ik_pos_tol and er_n <= self._ik_rot_tol:
             converged = True
         return q, ep_n, er_n, converged
 
@@ -337,27 +344,47 @@ class ArmControllerNode(Node):
             self._publish_status(stamp, "idle", False, 0.0, 0.0, None)
             return
 
-        if self._q_measured is not None:
-            seed = self._q_measured
-        elif self._q_cmd is not None:
-            seed = self._q_cmd
-        else:
-            seed = np.array(READY_Q[self._arm], dtype=np.float64)
-
-        q_sol, pos_err, rot_err, converged = self._solve_ik(
-            seed, self._target_pos, self._target_R
+        target_unchanged = (
+            self._last_target_pos is not None
+            and self._last_target_R is not None
+            and np.allclose(self._target_pos, self._last_target_pos, atol=1e-9, rtol=0.0)
+            and np.allclose(self._target_R, self._last_target_R, atol=1e-9, rtol=0.0)
         )
+        if (
+            target_unchanged
+            and self._q_cmd is not None
+            and self._last_cmd_reached
+        ):
+            # Target unchanged and already at an exact IK solution: keep the
+            # command fixed (no feedback with measured joints, no jitter).
+            q_cmd = self._q_cmd.copy()
+            pos_err = 0.0
+            rot_err = 0.0
+            converged = True
+        else:
+            if self._q_measured is not None:
+                seed = self._q_measured
+            elif self._q_cmd is not None:
+                seed = self._q_cmd
+            else:
+                seed = np.array(READY_Q[self._arm], dtype=np.float64)
 
-        # Velocity limit relative to the previous commanded joint positions.
-        prev = self._q_cmd if self._q_cmd is not None else seed
-        delta = q_sol - prev
-        max_delta = self._max_vel * self._dt
-        if max_delta > 0.0:
-            max_abs = float(np.max(np.abs(delta)))
-            if max_abs > max_delta:
-                delta *= max_delta / max_abs
-        q_cmd = np.clip(prev + delta, self._q_low, self._q_high)
-        self._q_cmd = q_cmd
+            q_sol, pos_err, rot_err, converged = self._solve_ik(
+                seed, self._target_pos, self._target_R
+            )
+
+            # Velocity limit relative to the previous commanded joint positions.
+            prev = self._q_cmd if self._q_cmd is not None else seed
+            delta = q_sol - prev
+            max_delta = self._max_vel * self._dt
+            if max_delta > 0.0:
+                max_abs = float(np.max(np.abs(delta)))
+                if max_abs > max_delta:
+                    delta *= max_delta / max_abs
+            q_cmd = np.clip(prev + delta, self._q_low, self._q_high)
+            self._q_cmd = q_cmd
+            self._last_target_pos = self._target_pos.copy()
+            self._last_target_R = self._target_R.copy()
 
         # Publish single-point trajectory (position target held by sim_robot_node).
         traj = JointTrajectory()
@@ -383,6 +410,7 @@ class ArmControllerNode(Node):
         else:
             status = "moving"
         reached = status == "reached"
+        self._last_cmd_reached = bool(reached and converged)
         self._publish_status(
             stamp, status, reached, cmd_pos_err, cmd_rot_err,
             q_cmd, converged=converged, seed_err=(pos_err, rot_err),

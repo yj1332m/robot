@@ -20,6 +20,7 @@ setup(
     entry_points={
         "console_scripts": [
             "vr_retarget_node = folding_teleop.vr_retarget_node:main",
+            "mock_vr_bridge_node = folding_teleop.mock_vr_bridge_node:main",
         ],
     },
 )

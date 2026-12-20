@@ -7,6 +7,7 @@
 > - `vr_retarget_node`（VR 重定向节点）
 > - `arm_controller_node`（机械臂执行节点，左右臂各一个实例）
 > - `sim_robot_node`（MuJoCo 仿真桥节点）
+> - `mock_vr_bridge_node`（模拟 VR 桥接节点，无 VR 硬件时用键盘/字节输入假扮 `vr_bridge_node`）
 >
 > 由另一人实现/后续实现的节点在文末“外部与后续节点”中说明。
 
@@ -173,10 +174,11 @@ sim_robot_node（MuJoCo 仿真桥节点）
 
 | 节点（中文含义） | 状态 | 订阅（中文） | 发布（中文） | 作用 |
 |---|---|---|---|---|
-| `vr_bridge_node`（VR 桥接节点） | 对方实现，不在本仓库 | VR 硬件 SDK/OpenXR 数据 | `/vr/left_controller/pose`（左手柄位姿）、`/vr/right_controller/pose`（右手柄位姿）、`/vr/inputs`（VR 输入 JSON）、`/vr/status`（VR 追踪状态） | 采集 VR 手柄位姿和按键并标准化为 ROS 话题 |
+| `vr_bridge_node`（VR 桥接节点） | 对方实现，不在本仓库；无硬件时可用本仓库的 `mock_vr_bridge_node`（模拟 VR 桥接节点）代替 | VR 硬件 SDK/OpenXR 数据 | `/vr/left_controller/pose`（左手柄位姿）、`/vr/right_controller/pose`（右手柄位姿）、`/vr/inputs`（VR 输入 JSON）、`/vr/status`（VR 追踪状态） | 采集 VR 手柄位姿和按键并标准化为 ROS 话题 |
 | `policy_node`（策略推理节点） | 规划/未实现 | `/sim/observation`（仿真观测向量）、`/sim/cloth_state`（衣物状态）、`/camera/color/image_raw`（相机图像） | `/right_arm/joint_trajectory`（右臂关节轨迹）/`/left_arm/joint_trajectory`（左臂关节轨迹）或 `/sim/action`（14 维动作，待加） | 加载训练好的策略，闭环输出动作控制仿真/真机 |
 | `data_recorder_node`（数据录制节点） | 规划/未实现 | `/joint_states`（关节状态）、`/sim/cloth_state`（衣物状态）、`/sim/observation`（观测向量）、相机图像、动作话题 | 数据集文件（HDF5 等） | 录制 VR 遥操作示教 episode（回合）用于模仿学习/离线 RL |
 | `data_replay_node`（数据回放节点） | 规划/未实现 | 数据集文件（离线读取） | 动作/重置话题 | 回放已录制 episode 验证数据 |
+| `mock_vr_bridge_node`（模拟 VR 桥接节点） | 已实现（`folding_teleop`） | 终端键盘/标准输入字节 | `/vr/left_controller/pose`（左手柄位姿）、`/vr/right_controller/pose`（右手柄位姿）、`/vr/inputs`（VR 输入 JSON）、`/vr/status`（VR 追踪状态）、`/sim/reset`（仿真重置，按 R 键） | 假扮 `vr_bridge_node` 发布相同话题，方便没有 VR 设备时测试整条控制链；按键：WASD/QE 移右手柄、IJKL/UO 移左手柄、G/H 切换左右 clutch、Z/X 切换左右夹爪、R 重置 |
 
 ---
 

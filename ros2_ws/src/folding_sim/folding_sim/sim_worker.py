@@ -27,6 +27,7 @@ import json
 import os
 import struct
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -54,6 +55,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 import mujoco  # noqa: E402
+import mujoco.viewer  # noqa: E402
 import folding_env  # noqa: E402
 from folding_env import FoldingEnv, GRIPPER_MAX, ARM_JOINTS  # noqa: E402
 
@@ -140,7 +142,42 @@ class Worker:
         self.model = self.env.model
         self.data = self.env.data
         self.model_path = str(model_path)
+        self._viewer = None
+        if args.viewer:
+            self._viewer = mujoco.viewer.launch_passive(self.model, self.data)
+            # Free camera (mouse orbit/pan/zoom works); initial view similar to scene_camera.
+            with self._viewer.lock():
+                self._viewer.cam.type = mujoco.mjtCamera.mjCAMERA_FREE
+                self._viewer.cam.lookat[:] = [0.32, 0.0, 1.08]
+                self._viewer.cam.distance = 2.0
+                self._viewer.cam.azimuth = 159.0
+                self._viewer.cam.elevation = -33.0
         self._build_joint_lists()
+
+    def _sync_viewer(self) -> None:
+        v = self._viewer
+        if v is None:
+            return
+        try:
+            if v.is_running():
+                v.sync()
+            else:
+                v.close()
+                self._viewer = None
+        except Exception:
+            self._viewer = None
+
+    def _close_viewer(self) -> None:
+        v = self._viewer
+        self._viewer = None
+        if v is not None:
+            try:
+                v.close()
+                # Give the viewer UI thread time to release GLFW/X resources
+                # before the process exits.
+                time.sleep(0.5)
+            except Exception:
+                pass
 
     def _build_joint_lists(self) -> None:
         """Collect robot joints (the 18 non-cloth joints) sorted by qpos address."""
@@ -204,7 +241,14 @@ class Worker:
             options = {}
             if "randomize" in header and header["randomize"] is not None:
                 options["randomize"] = bool(header["randomize"])
-            obs, info = env.reset(**kwargs, options=options or None)
+            if self._viewer is not None:
+                with self._viewer.lock():
+                    obs, info = env.reset(**kwargs, options=options or None)
+                    state = self.state()
+            else:
+                obs, info = env.reset(**kwargs, options=options or None)
+                state = self.state()
+            self._sync_viewer()
             return {
                 "ok": True,
                 "obs": obs.tolist(),
@@ -212,12 +256,25 @@ class Worker:
                 "terminated": False,
                 "truncated": False,
                 "info": _jsonable(info),
-                "state": self.state(),
+                "state": state,
             }, b""
 
         if cmd == "step":
             action = np.asarray(header.get("action", [0.0] * 14), dtype=np.float32)
-            obs, reward, terminated, truncated, info = env.step(action)
+            if self._viewer is not None:
+                with self._viewer.lock():
+                    obs, reward, terminated, truncated, info = env.step(action)
+                    state = self.state()
+                    img = None
+                    if header.get("render") and env.render_mode == "rgb_array":
+                        img = env.render()
+            else:
+                obs, reward, terminated, truncated, info = env.step(action)
+                state = self.state()
+                img = None
+                if header.get("render") and env.render_mode == "rgb_array":
+                    img = env.render()
+            self._sync_viewer()
             resp = {
                 "ok": True,
                 "obs": obs.tolist(),
@@ -225,29 +282,32 @@ class Worker:
                 "terminated": bool(terminated),
                 "truncated": bool(truncated),
                 "info": _jsonable(info),
-                "state": self.state(),
+                "state": state,
             }
             out_payload = b""
             if header.get("render"):
                 if env.render_mode != "rgb_array":
                     resp["image_error"] = "render not enabled (start worker with --render)"
-                else:
-                    img = env.render()
-                    if img is not None:
-                        img = np.ascontiguousarray(img, dtype=np.uint8)
-                        out_payload = img.tobytes()
-                        resp["image"] = {
-                            "height": int(img.shape[0]),
-                            "width": int(img.shape[1]),
-                            "channels": int(img.shape[2]),
-                            "encoding": "rgb8",
-                        }
+                elif img is not None:
+                    img = np.ascontiguousarray(img, dtype=np.uint8)
+                    out_payload = img.tobytes()
+                    resp["image"] = {
+                        "height": int(img.shape[0]),
+                        "width": int(img.shape[1]),
+                        "channels": int(img.shape[2]),
+                        "encoding": "rgb8",
+                    }
             return resp, out_payload
 
         if cmd == "render":
             if env.render_mode != "rgb_array":
                 return {"ok": False, "error": "render not enabled"}, b""
-            img = np.ascontiguousarray(env.render(), dtype=np.uint8)
+            if self._viewer is not None:
+                with self._viewer.lock():
+                    img = np.ascontiguousarray(env.render(), dtype=np.uint8)
+            else:
+                img = np.ascontiguousarray(env.render(), dtype=np.uint8)
+            self._sync_viewer()
             return {
                 "ok": True,
                 "image": {
@@ -273,6 +333,7 @@ def main(argv=None) -> int:
     parser.add_argument("--obs-mode", default="state", choices=["state", "full"])
     parser.add_argument("--no-randomize", action="store_true", help="disable cloth reset randomization")
     parser.add_argument("--render", action="store_true", help="enable RGB rendering")
+    parser.add_argument("--viewer", action="store_true", help="open a MuJoCo interactive viewer window")
     parser.add_argument("--camera-name", default="overhead_camera")
     parser.add_argument("--camera-width", type=int, default=640)
     parser.add_argument("--camera-height", type=int, default=480)
@@ -308,6 +369,10 @@ def main(argv=None) -> int:
     except (BrokenPipeError, KeyboardInterrupt):
         pass
     finally:
+        try:
+            worker._close_viewer()
+        except Exception:
+            pass
         try:
             worker.env.close()
         except Exception:

@@ -4,8 +4,10 @@ left_arm_controller:
     control_rate: 30.0
     damping: 0.05
     orientation_weight: 0.8
-    ik_iterations: 12
+    ik_iterations: 20
     ik_step_limit: 0.2
+    ik_pos_tolerance: 0.0001
+    ik_rot_tolerance: 0.0001
     position_tolerance: 0.01
     orientation_tolerance: 0.05
     error_position_tolerance: 0.15
@@ -24,8 +26,10 @@ right_arm_controller:
     control_rate: 30.0
     damping: 0.05
     orientation_weight: 0.8
-    ik_iterations: 12
+    ik_iterations: 20
     ik_step_limit: 0.2
+    ik_pos_tolerance: 0.0001
+    ik_rot_tolerance: 0.0001
     position_tolerance: 0.01
     orientation_tolerance: 0.05
     error_position_tolerance: 0.15

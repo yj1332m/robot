@@ -178,6 +178,7 @@ class SimRobotNode(Node):
             "reset_seed": 0,
             "auto_reset": False,
             "publish_camera": True,
+            "show_viewer": False,
             "camera_name": "overhead_camera",
             "camera_topic": "/camera/color/image_raw",
             "image_width": 640,
@@ -209,6 +210,7 @@ class SimRobotNode(Node):
         self._reset_seed = int(gp("reset_seed").value)
         self._auto_reset = bool(gp("auto_reset").value)
         self._publish_camera = bool(gp("publish_camera").value)
+        self._show_viewer = bool(gp("show_viewer").value)
         self._camera_name = str(gp("camera_name").value)
         self._camera_topic = str(gp("camera_topic").value)
         self._image_width = int(gp("image_width").value)
@@ -288,6 +290,8 @@ class SimRobotNode(Node):
             cmd += ["--no-randomize"]
         if self._publish_camera:
             cmd += ["--render"]
+        if self._show_viewer:
+            cmd += ["--viewer"]
         if self._model_param:
             model = str(Path(self._model_param).expanduser())
             if not Path(model).is_file():

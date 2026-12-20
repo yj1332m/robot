@@ -9,6 +9,7 @@ sim_robot_node:
     reset_seed: 0                # startup reset seed (-1 -> random)
     auto_reset: false            # auto reset when episode terminates/truncates
     publish_camera: true
+    show_viewer: false          # true -> pop up MuJoCo interactive viewer window (needs DISPLAY)
     camera_name: "overhead_camera"
     camera_topic: "/camera/color/image_raw"
     image_width: 640
