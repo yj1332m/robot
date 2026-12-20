@@ -100,3 +100,37 @@ msg.points = [pt]
 # publish to /right_arm/joint_trajectory
 ```
 节点参数在 `ros2_ws/src/folding_sim/config/folding_sim.yaml`（`control_rate`、`randomize`、`auto_reset`、`max_episode_steps`、`camera_fps`、`image_width/height`、话题名、`worker_python`/`model` 等）。
+
+### VR 重定向节点（`folding_teleop/vr_retarget_node`）
+
+`vr_bridge_node`（负责采集 VR 硬件输入）由另一人实现；本节点只订阅其标准话题并输出机器人目标：
+
+**订阅**
+- `/vr/right_controller/pose`、`/vr/left_controller/pose`：`geometry_msgs/PoseStamped`（VR 跟踪坐标系，默认 OpenXR：x 右、y 上、-z 前）
+- `/vr/inputs`：`std_msgs/String` JSON，规范字段：
+  `{"trigger_left": 0..1, "trigger_right": 0..1, "grip_left": true/false, "grip_right": true/false}`
+  （也兼容 `trigger_l/r`、`clutch_*`、嵌套 `{"left": {"grip":..., "trigger":...}}` 等别名；可选 `"tracking": true/false`）
+- `/vr/status`：`std_msgs/String` JSON（可选，`{"tracking": true}` 追踪丢失时暂停跟随）
+- `/joint_states`：用于正运动学计算当前 TCP 位姿
+- `/sim/reset`（可选）：仿真重置时自动松开 clutch
+
+**发布**
+- `/right_arm/target_pose`、`/left_arm/target_pose`：`geometry_msgs/PoseStamped`（机器人 world 系 TCP 目标位姿，30 Hz）
+- `/right_gripper/command`、`/left_gripper/command`：`std_msgs/Float32`（1 开 0 闭；映射 `open = 1 - trigger`）
+- `/teleop/state`：`std_msgs/String` JSON（每臂 engaged/grip/trigger/target_pos/target_quat/tracking 状态）
+
+**行为**
+- 握持键（grip/clutch）按下时记录手柄位姿及当前机器人 TCP 位姿作为参考；按住移动时：
+  - 位置：`p_target = p_ref + scale * R_map @ (p_ctrl - p_ctrl0)`（默认缩放 1.0，限幅在工作空间盒内）
+  - 姿态：`R_target = R_map @ (R_ctrl R_ctrl0ᵀ) @ R_mapᵀ @ R_ref`（`orientation_mode="clutch_ref"` 时锁定按下时姿态）
+  - 默认轴映射 `vr_to_robot_matrix` 把 VR 前/上/右映射到机器人 +x/+z/-y
+- 松开握持键后目标跟踪机器人当前 TCP 位姿（便于重新对位/重置，不会跳变）；追踪丢失时保持目标并在恢复后重新锚定。
+- 参数在 `ros2_ws/src/folding_teleop/config/vr_retarget.yaml`（`publish_rate`、`workspace_scale`、`orientation_mode`、`workspace_min/max`、`tracking_timeout`、各类话题名）。
+
+```bash
+source /opt/ros/humble/setup.bash
+cd ~/桌面/robot/ros2_ws && source install/setup.bash
+ros2 run folding_teleop vr_retarget_node --ros-args \
+  --params-file install/folding_teleop/share/folding_teleop/config/vr_retarget.yaml
+```
+

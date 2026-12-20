@@ -1,0 +1,35 @@
+vr_retarget_node:
+  ros__parameters:
+    publish_rate: 30.0
+    robot_frame: "world"
+
+    # OpenXR / SteamVR tracking space (x right, y up, -z forward)
+    #  -> robot / MuJoCo world (x forward, y left, z up).
+    # Row-major 3x3 rotation matrix mapping VR deltas into robot world.
+    vr_to_robot_matrix: [0.0, 0.0, -1.0,
+                         -1.0, 0.0, 0.0,
+                         0.0, 1.0, 0.0]
+    workspace_scale: 1.0
+
+    # "relative"  : controller rotation delta rotates the TCP target
+    # "clutch_ref": TCP orientation stays fixed at the orientation when clutch engaged
+    orientation_mode: "relative"
+
+    # TCP target position clamp in robot world frame [x, y, z] (metres)
+    workspace_min: [0.05, -0.45, 1.02]
+    workspace_max: [0.60, 0.45, 1.45]
+
+    tracking_timeout: 0.5       # seconds without new controller pose -> ignore pose
+    sim_reset_topic: "/sim/reset"
+
+    left_pose_topic: "/vr/left_controller/pose"
+    right_pose_topic: "/vr/right_controller/pose"
+    inputs_topic: "/vr/inputs"
+    vr_status_topic: "/vr/status"
+    joint_states_topic: "/joint_states"
+
+    left_target_topic: "/left_arm/target_pose"
+    right_target_topic: "/right_arm/target_pose"
+    left_gripper_topic: "/left_gripper/command"
+    right_gripper_topic: "/right_gripper/command"
+    teleop_state_topic: "/teleop/state"
