@@ -212,12 +212,15 @@ class ArmControllerNode(Node):
         self._last_target_pos: Optional[np.ndarray] = None
         self._last_target_R: Optional[np.ndarray] = None
         self._last_cmd_reached = False
+        self._reset_time: Optional[float] = None
         self._last_status = ""
         self._last_status_log_time = 0.0
         self._dt = 1.0 / self._control_rate
 
         self.create_subscription(PoseStamped, self._target_pose_topic, self._on_target_pose, 10)
         self.create_subscription(JointState, self._joint_states_topic, self._on_joint_states, 10)
+        if self._sim_reset_topic:
+            self.create_subscription(String, self._sim_reset_topic, self._on_sim_reset, 10)
 
         self._pub_traj = self.create_publisher(JointTrajectory, self._trajectory_topic, 10)
         self._pub_status = self.create_publisher(String, self._status_topic, 10)
@@ -250,6 +253,7 @@ class ArmControllerNode(Node):
             "target_pose_topic": "",
             "trajectory_topic": "",
             "status_topic": "",
+            "sim_reset_topic": "/sim/reset",
         }
         for name, value in defaults.items():
             self.declare_parameter(name, value)
@@ -278,6 +282,7 @@ class ArmControllerNode(Node):
         self._target_pose_topic = str(gp("target_pose_topic").value) or f"/{arm}_arm/target_pose"
         self._trajectory_topic = str(gp("trajectory_topic").value) or f"/{arm}_arm/joint_trajectory"
         self._status_topic = str(gp("status_topic").value) or f"/{arm}_arm/status"
+        self._sim_reset_topic = str(gp("sim_reset_topic").value)
 
     # ---------------------------------------------------------------- callbacks
     def _on_target_pose(self, msg: PoseStamped) -> None:
@@ -292,6 +297,16 @@ class ArmControllerNode(Node):
             return
         self._target_pos = np.array([p.x, p.y, p.z], dtype=np.float64)
         self._target_R = _q2m(o.x, o.y, o.z, o.w)
+
+    def _on_sim_reset(self, _msg: String) -> None:
+        # The simulator will jump to the ready pose; forget the old command and
+        # wait briefly for fresh /joint_states before solving again so IK stays
+        # on the ready branch.
+        self._q_cmd = None
+        self._last_target_pos = None
+        self._last_target_R = None
+        self._last_cmd_reached = False
+        self._reset_time = time.monotonic()
 
     def _on_joint_states(self, msg: JointState) -> None:
         names = ARM_JOINT_NAMES[self._arm]
@@ -343,6 +358,10 @@ class ArmControllerNode(Node):
         if self._target_pos is None or self._target_R is None:
             self._publish_status(stamp, "idle", False, 0.0, 0.0, None)
             return
+        if self._reset_time is not None:
+            if time.monotonic() - self._reset_time < 0.2:
+                return
+            self._reset_time = None
 
         target_unchanged = (
             self._last_target_pos is not None
@@ -362,10 +381,10 @@ class ArmControllerNode(Node):
             rot_err = 0.0
             converged = True
         else:
-            if self._q_measured is not None:
-                seed = self._q_measured
-            elif self._q_cmd is not None:
+            if self._q_cmd is not None:
                 seed = self._q_cmd
+            elif self._q_measured is not None:
+                seed = self._q_measured
             else:
                 seed = np.array(READY_Q[self._arm], dtype=np.float64)
 
@@ -410,7 +429,13 @@ class ArmControllerNode(Node):
         else:
             status = "moving"
         reached = status == "reached"
-        self._last_cmd_reached = bool(reached and converged)
+        # Only cache/reuse the command once it actually equals an exact IK
+        # solution (tight tolerance), not merely when within status tolerance.
+        self._last_cmd_reached = bool(
+            converged
+            and cmd_pos_err <= self._ik_pos_tol
+            and cmd_rot_err <= self._ik_rot_tol
+        )
         self._publish_status(
             stamp, status, reached, cmd_pos_err, cmd_rot_err,
             q_cmd, converged=converged, seed_err=(pos_err, rot_err),

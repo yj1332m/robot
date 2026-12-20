@@ -30,12 +30,15 @@ import os
 import struct
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Optional
 
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.callback_groups import ReentrantCallbackGroup, MutuallyExclusiveCallbackGroup
 
 from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import Float32, Float32MultiArray, String
@@ -93,6 +96,8 @@ class SimRobotNode(Node):
         self._worker: Optional[subprocess.Popen] = None
         self._meta: dict = {}
         self._closed = False
+        self._lock = threading.RLock()          # protects control/state fields
+        self._worker_lock = threading.RLock()   # serializes worker request/response
 
         # Control / state bookkeeping
         self._arm_joints: list[str] = []
@@ -117,6 +122,8 @@ class SimRobotNode(Node):
         self._truncated = False
         self._last_error = ""
 
+        self._cb_group = ReentrantCallbackGroup()          # subscriptions (must not block on stepping)
+        self._timer_cb_group = MutuallyExclusiveCallbackGroup()  # one timer tick at a time
         self._start_worker()
 
         self._pub_joint = self.create_publisher(JointState, self._joint_states_topic, 10)
@@ -130,22 +137,32 @@ class SimRobotNode(Node):
         self.create_subscription(
             JointTrajectory, self._right_traj_topic,
             lambda msg: self._on_trajectory("right", msg), 10,
+            callback_group=self._cb_group,
         )
         self.create_subscription(
             JointTrajectory, self._left_traj_topic,
             lambda msg: self._on_trajectory("left", msg), 10,
+            callback_group=self._cb_group,
         )
         self.create_subscription(
             Float32, self._right_gripper_topic,
             lambda msg: self._on_gripper("right", msg), 10,
+            callback_group=self._cb_group,
         )
         self.create_subscription(
             Float32, self._left_gripper_topic,
             lambda msg: self._on_gripper("left", msg), 10,
+            callback_group=self._cb_group,
         )
-        self.create_subscription(String, self._reset_topic, self._on_reset, 10)
+        self.create_subscription(
+            String, self._reset_topic, self._on_reset, 10,
+            callback_group=self._cb_group,
+        )
 
-        self._timer = self.create_timer(1.0 / self._control_rate, self._on_timer)
+        self._timer = self.create_timer(
+            1.0 / self._control_rate, self._on_timer,
+            callback_group=self._timer_cb_group,
+        )
 
         self.get_logger().info(
             "sim_robot_node ready: MuJoCo %s (worker Py%s), model=%s, dt=%.4fs (%s), %d obs / %d action"
@@ -321,19 +338,24 @@ class SimRobotNode(Node):
         self._arm_targets = [0.0] * len(self._arm_joints)
 
     def _worker_call(self, header: dict, payload: bytes = b""):
-        if self._worker is None or self._worker.poll() is not None:
-            raise RuntimeError("simulation worker is not running")
-        send_msg(self._worker.stdin, header, payload)
-        msg = recv_msg(self._worker.stdout)
-        if msg is None:
-            raise RuntimeError("simulation worker closed the pipe")
-        resp, out_payload = msg
-        if not resp.get("ok", False):
-            raise RuntimeError(resp.get("error", "worker error"))
-        return resp, out_payload
+        with self._worker_lock:
+            if self._worker is None or self._worker.poll() is not None:
+                raise RuntimeError("simulation worker is not running")
+            send_msg(self._worker.stdin, header, payload)
+            msg = recv_msg(self._worker.stdout)
+            if msg is None:
+                raise RuntimeError("simulation worker closed the pipe")
+            resp, out_payload = msg
+            if not resp.get("ok", False):
+                raise RuntimeError(resp.get("error", "worker error"))
+            return resp, out_payload
 
     # ------------------------------------------------------- command inputs
     def _on_trajectory(self, arm: str, msg: JointTrajectory) -> None:
+        with self._lock:
+            self._on_trajectory_locked(arm, msg)
+
+    def _on_trajectory_locked(self, arm: str, msg: JointTrajectory) -> None:
         names = list(msg.joint_names)
         if not names:
             self.get_logger().warning(f"ignoring empty JointTrajectory on {arm} arm")
@@ -375,7 +397,8 @@ class SimRobotNode(Node):
 
     def _on_gripper(self, arm: str, msg: Float32) -> None:
         value = float(msg.data)
-        self._gripper_open[arm] = max(0.0, min(1.0, value))
+        with self._lock:
+            self._gripper_open[arm] = max(0.0, min(1.0, value))
 
     def _on_reset(self, msg: String) -> None:
         text = (msg.data or "").strip()
@@ -409,25 +432,28 @@ class SimRobotNode(Node):
                 self._arm_targets[i] = float(by_name[name])
 
     def _do_reset(self, seed, randomize: bool, reason: str = "reset") -> None:
-        self._traj = {"right": None, "left": None}
-        self._gripper_open = {"right": 1.0, "left": 1.0}
-        resp, _ = self._worker_call(
-            {"cmd": "reset", "seed": seed, "randomize": bool(randomize)}
-        )
-        self._last_state = resp["state"]
-        self._last_info = resp.get("info", {})
-        self._last_obs = resp.get("obs", [])
-        self._last_reward = 0.0
-        self._step_count = 0
-        self._episode_count += 1
-        self._terminated = False
-        self._truncated = False
-        self._last_step_wall = None
-        self._last_sim_time = float(self._last_info.get("sim_time", 0.0))
-        self._rtf = 0.0
-        self._next_camera_time = 0.0
-        self._sync_targets_from_state()
-        self._publish_all()
+        with self._worker_lock:
+            with self._lock:
+                self._traj = {"right": None, "left": None}
+                self._gripper_open = {"right": 1.0, "left": 1.0}
+            resp, _ = self._worker_call(
+                {"cmd": "reset", "seed": seed, "randomize": bool(randomize)}
+            )
+            with self._lock:
+                self._last_state = resp["state"]
+                self._last_info = resp.get("info", {})
+                self._last_obs = resp.get("obs", [])
+                self._last_reward = 0.0
+                self._step_count = 0
+                self._episode_count += 1
+                self._terminated = False
+                self._truncated = False
+                self._last_step_wall = None
+                self._last_sim_time = float(self._last_info.get("sim_time", 0.0))
+                self._rtf = 0.0
+                self._next_camera_time = 0.0
+                self._sync_targets_from_state()
+                self._publish_all()
         self.get_logger().info(
             "reset (%s): episode=%d seed=%s randomize=%s progress=%.3f"
             % (
@@ -480,40 +506,44 @@ class SimRobotNode(Node):
     def _on_timer(self) -> None:
         if self._closed or self._worker is None:
             return
-        now = time.monotonic()
         try:
-            action = self._build_action(now)
-            render_due = bool(self._publish_camera) and now >= self._next_camera_time
-            if render_due:
-                interval = 1.0 / self._camera_fps
-                self._next_camera_time = max(self._next_camera_time + interval, now + interval)
-            resp, payload = self._worker_call(
-                {"cmd": "step", "action": action, "render": render_due}
-            )
+            # Hold the worker lock across build -> step -> state update so a
+            # concurrent /sim/reset cannot be overtaken by a stale action.
+            with self._worker_lock:
+                with self._lock:
+                    now = time.monotonic()
+                    action = self._build_action(now)
+                    render_due = bool(self._publish_camera) and now >= self._next_camera_time
+                    if render_due:
+                        interval = 1.0 / self._camera_fps
+                        self._next_camera_time = max(self._next_camera_time + interval, now + interval)
+                resp, payload = self._worker_call(
+                    {"cmd": "step", "action": action, "render": render_due}
+                )
+                with self._lock:
+                    self._step_count += 1
+                    self._last_state = resp["state"]
+                    self._last_info = resp.get("info", {})
+                    self._last_obs = resp.get("obs", [])
+                    self._last_reward = float(resp.get("reward", 0.0))
+                    self._terminated = bool(resp.get("terminated", False))
+                    self._truncated = bool(resp.get("truncated", False))
+
+                    sim_time = float(self._last_info.get("sim_time", 0.0))
+                    if self._last_step_wall is not None:
+                        dw = now - self._last_step_wall
+                        ds = sim_time - self._last_sim_time
+                        if dw > 1e-9:
+                            self._rtf = 0.8 * self._rtf + 0.2 * (ds / dw)
+                    self._last_step_wall = now
+                    self._last_sim_time = sim_time
+
+                    self._publish_all()
         except Exception as exc:
             self._last_error = f"{type(exc).__name__}: {exc}"
             self.get_logger().error(f"simulation step failed: {self._last_error}")
             self._stop_worker()
             return
-
-        self._step_count += 1
-        self._last_state = resp["state"]
-        self._last_info = resp.get("info", {})
-        self._last_obs = resp.get("obs", [])
-        self._last_reward = float(resp.get("reward", 0.0))
-        self._terminated = bool(resp.get("terminated", False))
-        self._truncated = bool(resp.get("truncated", False))
-
-        sim_time = float(self._last_info.get("sim_time", 0.0))
-        if self._last_step_wall is not None:
-            dw = now - self._last_step_wall
-            ds = sim_time - self._last_sim_time
-            if dw > 1e-9:
-                self._rtf = 0.8 * self._rtf + 0.2 * (ds / dw)
-        self._last_step_wall = now
-        self._last_sim_time = sim_time
-
-        self._publish_all()
 
         if "image" in resp and self._pub_image is not None:
             meta = resp["image"]
@@ -654,12 +684,17 @@ class SimRobotNode(Node):
 def main(args: Optional[list[str]] = None) -> None:
     rclpy.init(args=args)
     node: Optional[SimRobotNode] = None
+    executor = None
     try:
         node = SimRobotNode()
-        rclpy.spin(node)
+        executor = MultiThreadedExecutor(num_threads=3)
+        executor.add_node(node)
+        executor.spin()
     except KeyboardInterrupt:
         pass
     finally:
+        if executor is not None:
+            executor.shutdown()
         if node is not None:
             node.destroy_node()
         if rclpy.ok():

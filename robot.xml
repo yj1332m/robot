@@ -342,7 +342,7 @@
     <position name="right_arm_joint_3_pos" joint="right_arm_joint_3" kp="600" kv="60" ctrlrange="-2.356 2.356" forcerange="-60 60" />
     <position name="right_arm_joint_4_pos" joint="right_arm_joint_4" kp="300" kv="30" ctrlrange="-3.106 3.106" forcerange="-20 20" />
     <position name="right_arm_joint_5_pos" joint="right_arm_joint_5" kp="300" kv="30" ctrlrange="-2.234 2.234" forcerange="-20 20" />
-    <position name="right_arm_joint_6_pos" joint="right_arm_joint_6" kp="180" kv="18" ctrlrange="-6.28 6.28" forcerange="-20 20" />
+    <position name="right_arm_joint_6_pos" joint="right_arm_joint_6" kp="30" kv="3" ctrlrange="-6.28 6.28" forcerange="-20 20" />
     <position name="right_camera_joint_pos" joint="right_camera_joint" kp="5" kv="0.2" ctrlrange="0 1.05" forcerange="-0.4 0.4" />
     <position name="right_gripper_joint_1_pos" joint="right_gripper_joint_1" kp="3000" kv="40" ctrlrange="0 0.034" forcerange="-30 30" />
     <position name="right_gripper_joint_2_pos" joint="right_gripper_joint_2" kp="3000" kv="40" ctrlrange="0 0.034" forcerange="-30 30" />
@@ -351,7 +351,7 @@
     <position name="left_arm_joint_3_pos" joint="left_arm_joint_3" kp="600" kv="60" ctrlrange="-2.356 2.356" forcerange="-60 60" />
     <position name="left_arm_joint_4_pos" joint="left_arm_joint_4" kp="300" kv="30" ctrlrange="-3.106 3.106" forcerange="-20 20" />
     <position name="left_arm_joint_5_pos" joint="left_arm_joint_5" kp="300" kv="30" ctrlrange="-2.234 2.234" forcerange="-20 20" />
-    <position name="left_arm_joint_6_pos" joint="left_arm_joint_6" kp="180" kv="18" ctrlrange="-6.28 6.28" forcerange="-20 20" />
+    <position name="left_arm_joint_6_pos" joint="left_arm_joint_6" kp="30" kv="3" ctrlrange="-6.28 6.28" forcerange="-20 20" />
     <position name="left_camera_joint_pos" joint="left_camera_joint" kp="5" kv="0.2" ctrlrange="0 1.05" forcerange="-0.4 0.4" />
     <position name="left_gripper_joint_1_pos" joint="left_gripper_joint_1" kp="3000" kv="40" ctrlrange="0 0.034" forcerange="-30 30" />
     <position name="left_gripper_joint_2_pos" joint="left_gripper_joint_2" kp="3000" kv="40" ctrlrange="0 0.034" forcerange="-30 30" />

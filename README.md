@@ -24,7 +24,7 @@ EOF
 ```
 
 ## 接口
-- **动作** `Box(-1, 1, (14,), float32)`：`[right_arm 6 关节, right_gripper, left_arm 6 关节, left_gripper]`；关节 -1/+1 映射到关节下限/上限（位置目标），夹爪 -1 全开、+1 全闭（ctrl 0 → 0.034）。
+- **动作** `Box(-1, 1, (14,), float32)`：`[right_arm 6 关节, left_arm 6 关节, right_gripper, left_gripper]`；关节 -1/+1 映射到关节下限/上限（位置目标），夹爪 -1 全开、+1 全闭（ctrl 0 → 0.034）。
 - **观测** 默认 `obs_mode="state"`（64 维）：左右臂 12 关节角度 + 12 关节速度 + 2 夹爪开度 + 2 夹爪速度 + 2 TCP 位置(6) + 2 TCP 接近轴(6) + 8 个 T 恤关键点 xyz(24)。`obs_mode="full"` 追加全部 180 个布料顶点 xyz（共 604 维）。
 - **控制频率**：`frame_skip=10`，`dt=0.002` → 50 Hz / 步（每步 20 ms 仿真）。
 - **重置**：回到 `ready` 关键帧，布料平铺并做小幅随机平移/旋转（`randomize=False` 可关闭）。
@@ -136,8 +136,11 @@ ros2 run folding_control arm_controller_node --ros-args --params-file \
 - **发布**：
   - `/<arm>_arm/joint_trajectory`（`JointTrajectory`，6 关节位置目标，30 Hz 发给 `sim_robot_node`）
   - `/<arm>_arm/status`（`String` JSON：`status` = `idle|moving|reached|error`、`pos_error`、`rot_error`、`ik_converged`、`joints`、`target_pos`、`target_quat`）
-- **算法**：内置与 `robot.xml` 一致的双臂正运动学与解析雅可比 + 阻尼最小二乘 IK（默认 12 次迭代、damping 0.05、姿态权重 0.8）；关节限位、单步限幅、`max_joint_velocity=1.5 rad/s` 速度限制；位置/姿态误差分别 <1 cm / 0.05 rad 判为 `reached`，偏差过大（>15 cm / 0.6 rad）标 `error`（仍输出限幅后的最优解）。
-- **参数**：`ros2_ws/src/folding_control/config/arm_controller.yaml`（`control_rate`、`damping`、`orientation_weight`、`ik_iterations`、`joint_lower/upper_limits`、`max_joint_velocity`、容差、话题名）。
+- **算法**：内置与 `robot.xml` 一致的双臂正运动学与解析雅可比 + 阻尼最小二乘 IK（默认 20 次迭代、damping 0.05、姿态权重 0.8）；关节限位、单步限幅、`max_joint_velocity=1.5 rad/s` 速度限制；
+  - IK 求解内部收敛阈值 `ik_pos_tolerance=0.0001` m、`ik_rot_tolerance=0.0001` rad（与状态判定容差分开），目标不变且已精确收敛时复用上次命令（消除指令-实测反馈抖动与亚厘米死区）；
+  - 位置/姿态误差分别 <1 cm / 0.05 rad 判为 `reached`，偏差过大（>15 cm / 0.6 rad）标 `error`（仍输出限幅后的最优解）；
+  - 订阅 `/sim/reset`，收到后清除缓存并等待 0.2 s 让新的 `/joint_states` 到达，再基于 ready 分支求解。
+- **参数**：`ros2_ws/src/folding_control/config/arm_controller.yaml`（`control_rate`、`damping`、`orientation_weight`、`ik_iterations`、`ik_pos/rot_tolerance`、`joint_lower/upper_limits`、`max_joint_velocity`、状态容差、`sim_reset_topic`、话题名）。
 
 完整 VR 遥操作链路：
 ```

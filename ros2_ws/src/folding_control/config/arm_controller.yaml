@@ -19,6 +19,7 @@ left_arm_controller:
     target_pose_topic: "/left_arm/target_pose"
     trajectory_topic: "/left_arm/joint_trajectory"
     status_topic: "/left_arm/status"
+    sim_reset_topic: "/sim/reset"
 
 right_arm_controller:
   ros__parameters:
@@ -41,3 +42,4 @@ right_arm_controller:
     target_pose_topic: "/right_arm/target_pose"
     trajectory_topic: "/right_arm/joint_trajectory"
     status_topic: "/right_arm/status"
+    sim_reset_topic: "/sim/reset"

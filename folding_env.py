@@ -3,7 +3,7 @@
 Scene: robot.xml (RealMan RM65-B-V dual arm + table + deformable T-shirt flexcomp).
 
 Action space (Box, shape (14,), float32, normalized [-1, 1]):
-    [right_arm_joint_1..6, right_gripper, left_arm_joint_1..6, left_gripper]
+    [right_arm_joint_1..6, left_arm_joint_1..6, right_gripper, left_gripper]
     * arm joints: -1 -> lower joint limit, +1 -> upper joint limit (position target, rad)
     * gripper:    -1 -> fully open (ctrl 0), +1 -> fully closed (ctrl 0.034)
 
