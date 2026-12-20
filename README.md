@@ -101,6 +101,33 @@ msg.points = [pt]
 ```
 节点参数在 `ros2_ws/src/folding_sim/config/folding_sim.yaml`（`control_rate`、`randomize`、`auto_reset`、`max_episode_steps`、`camera_fps`、`image_width/height`、话题名、`worker_python`/`model` 等）。
 
+### 机械臂执行节点（`folding_control/arm_controller_node`）
+
+每条臂一个实例（参数 `arm: left|right`，可用 launch 同时启动左右两个）：
+
+```bash
+ros2 launch folding_control arm_controllers.launch.py
+# 或单独启动：
+ros2 run folding_control arm_controller_node --ros-args --params-file \
+  install/folding_control/share/folding_control/config/arm_controller.yaml \
+  -p arm:=right
+```
+
+- **订阅**：`/<arm>_arm/target_pose`（`PoseStamped`，world 系 TCP 目标）、`/joint_states`（当前关节角）
+- **发布**：
+  - `/<arm>_arm/joint_trajectory`（`JointTrajectory`，6 关节位置目标，30 Hz 发给 `sim_robot_node`）
+  - `/<arm>_arm/status`（`String` JSON：`status` = `idle|moving|reached|error`、`pos_error`、`rot_error`、`ik_converged`、`joints`、`target_pos`、`target_quat`）
+- **算法**：内置与 `robot.xml` 一致的双臂正运动学与解析雅可比 + 阻尼最小二乘 IK（默认 12 次迭代、damping 0.05、姿态权重 0.8）；关节限位、单步限幅、`max_joint_velocity=1.5 rad/s` 速度限制；位置/姿态误差分别 <1 cm / 0.05 rad 判为 `reached`，偏差过大（>15 cm / 0.6 rad）标 `error`（仍输出限幅后的最优解）。
+- **参数**：`ros2_ws/src/folding_control/config/arm_controller.yaml`（`control_rate`、`damping`、`orientation_weight`、`ik_iterations`、`joint_lower/upper_limits`、`max_joint_velocity`、容差、话题名）。
+
+完整 VR 遥操作链路：
+```
+/vr/*_controller/pose + /vr/inputs
+  -> vr_retarget_node -> /<arm>_arm/target_pose + /<arm>_gripper/command
+  -> arm_controller_node (IK) -> /<arm>_arm/joint_trajectory
+  -> sim_robot_node (MuJoCo 4) -> /joint_states, /sim/cloth_state, /sim/status, /sim/observation, /camera/...
+```
+
 ### VR 重定向节点（`folding_teleop/vr_retarget_node`）
 
 `vr_bridge_node`（负责采集 VR 硬件输入）由另一人实现；本节点只订阅其标准话题并输出机器人目标：
@@ -124,7 +151,7 @@ msg.points = [pt]
   - 位置：`p_target = p_ref + scale * R_map @ (p_ctrl - p_ctrl0)`（默认缩放 1.0，限幅在工作空间盒内）
   - 姿态：`R_target = R_map @ (R_ctrl R_ctrl0ᵀ) @ R_mapᵀ @ R_ref`（`orientation_mode="clutch_ref"` 时锁定按下时姿态）
   - 默认轴映射 `vr_to_robot_matrix` 把 VR 前/上/右映射到机器人 +x/+z/-y
-- 松开握持键后目标跟踪机器人当前 TCP 位姿（便于重新对位/重置，不会跳变）；追踪丢失时保持目标并在恢复后重新锚定。
+- 松开握持键后保持最后的 TCP 目标不变（机器人停住，不追实测位姿，避免伺服重力下垂造成漂移）；收到 `/sim/reset` 时目标回到 ready 姿态并松开 clutch；追踪丢失时保持目标并在恢复后重新锚定。
 - 参数在 `ros2_ws/src/folding_teleop/config/vr_retarget.yaml`（`publish_rate`、`workspace_scale`、`orientation_mode`、`workspace_min/max`、`tracking_timeout`、各类话题名）。
 
 ```bash

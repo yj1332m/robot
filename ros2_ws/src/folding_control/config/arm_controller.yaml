@@ -1,0 +1,39 @@
+left_arm_controller:
+  ros__parameters:
+    arm: "left"
+    control_rate: 30.0
+    damping: 0.05
+    orientation_weight: 0.8
+    ik_iterations: 12
+    ik_step_limit: 0.2
+    position_tolerance: 0.01
+    orientation_tolerance: 0.05
+    error_position_tolerance: 0.15
+    error_orientation_tolerance: 0.6
+    max_joint_velocity: 1.5
+    joint_lower_limits: [-3.106, -2.2689, -2.356, -3.106, -2.234, -6.28]
+    joint_upper_limits: [3.106, 2.2689, 2.356, 3.106, 2.234, 6.28]
+    joint_states_topic: "/joint_states"
+    target_pose_topic: "/left_arm/target_pose"
+    trajectory_topic: "/left_arm/joint_trajectory"
+    status_topic: "/left_arm/status"
+
+right_arm_controller:
+  ros__parameters:
+    arm: "right"
+    control_rate: 30.0
+    damping: 0.05
+    orientation_weight: 0.8
+    ik_iterations: 12
+    ik_step_limit: 0.2
+    position_tolerance: 0.01
+    orientation_tolerance: 0.05
+    error_position_tolerance: 0.15
+    error_orientation_tolerance: 0.6
+    max_joint_velocity: 1.5
+    joint_lower_limits: [-3.106, -2.2689, -2.356, -3.106, -2.234, -6.28]
+    joint_upper_limits: [3.106, 2.2689, 2.356, 3.106, 2.234, 6.28]
+    joint_states_topic: "/joint_states"
+    target_pose_topic: "/right_arm/target_pose"
+    trajectory_topic: "/right_arm/joint_trajectory"
+    status_topic: "/right_arm/status"

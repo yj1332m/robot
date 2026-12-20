@@ -27,15 +27,15 @@ Publishes
 Control model
 -------------
 Relative teleoperation with clutch:
-  * While a controller's grip/clutch button is NOT pressed the TCP target simply
-    tracks the robot's current TCP pose (from /joint_states + FK), so the robot
-    holds still / resyncs after external motion or reset.
-  * When grip becomes pressed, the current controller pose and robot TCP pose
-    are captured as reference.  While pressed and tracking is valid:
+  * While a controller's grip/clutch button is NOT pressed the TCP target is
+    held at its last value (the robot holds still).  It is reset to the ready
+    pose when /sim/reset is received.
+  * When grip becomes pressed, the current controller pose and the current TCP
+    target are captured as reference.  While pressed and tracking is valid:
         p_target = p_robot_ref + scale * R_map @ (p_controller - p_controller_ref)
         R_target = R_map @ (R_controller @ R_controller_ref^T) @ R_map^T @ R_robot_ref
     (orientation_mode="clutch_ref" keeps R_robot_ref fixed instead).
-  * Releasing grip stops following (the next tick resyncs target to the robot pose).
+  * Releasing grip stops following and holds the last target.
   * trigger (0..1) maps to gripper open fraction: open = 1 - trigger.
 
 Input controller poses are expected in a right-handed VR tracking frame
@@ -448,6 +448,10 @@ class VrRetargetNode(Node):
             self._needs_reattach[arm] = False
             self._ctrl_ref[arm] = None
             self._robot_ref[arm] = None
+            # Robot returns to the "ready" keyframe on sim reset -> resync target.
+            p_ready, R_ready = fk_arm(arm, READY_Q[arm])
+            self._target_pos[arm] = p_ready
+            self._target_R[arm] = R_ready
 
     # -------------------------------------------------------------- control loop
     def _engage(self, arm: str, pose: tuple[np.ndarray, np.ndarray]) -> None:
@@ -471,11 +475,8 @@ class VrRetargetNode(Node):
             and (now - self._ctrl_time[arm]) <= self._tracking_timeout
         )
         if not self._engaged[arm]:
-            # While disengaged the target tracks the robot's actual TCP pose.
-            robot_tcp = self._robot_tcp[arm]
-            if robot_tcp is not None:
-                self._target_pos[arm] = robot_tcp[0].copy()
-                self._target_R[arm] = robot_tcp[1].copy()
+            # Disengaged: hold the last TCP target (no feedback chasing of the
+            # measured robot pose, which would drift under servo gravity sag).
             if self._grip[arm]:
                 if fresh:
                     self._engage(arm, pose)
