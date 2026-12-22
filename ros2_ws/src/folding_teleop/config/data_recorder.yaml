@@ -1,0 +1,34 @@
+data_recorder_node:
+  ros__parameters:
+    record_rate: 10.0            # Hz; should be <= sim camera_fps for fresh images
+    min_episode_frames: 10       # shorter episodes are discarded automatically
+    save_on_reset: true          # /sim/reset finalizes the current episode and starts a new one
+    recording_enabled: true      # start recording immediately
+    reset_grace: 0.15            # s to ignore post-reset stale messages
+
+    # LeRobot dataset metadata
+    task: "fold the t-shirt"
+    repo_id: "local/dual_arm_folding"
+    dataset_root: ""             # empty -> <FOLDING_HOME>/datasets/<repo_id name>
+    robot_type: "rm65_dual_arm"
+    use_videos: true             # true -> MP4 via PyAV; false -> PNG images
+
+    # LeRobot Python interpreter / worker script (empty -> auto-detect .venv-lerobot)
+    worker_python: ""
+    worker_script: ""
+
+    # Joint limits used to normalize arm targets to the FoldingEnv action space [-1, 1]
+    joint_lower_limits: [-3.106, -2.2689, -2.356, -3.106, -2.234, -6.28]
+    joint_upper_limits: [3.106, 2.2689, 2.356, 3.106, 2.234, 6.28]
+
+    # Topics
+    observation_topic: "/sim/observation"
+    joint_states_topic: "/joint_states"
+    camera_topic: "/camera/color/image_raw"
+    right_traj_topic: "/right_arm/joint_trajectory"
+    left_traj_topic: "/left_arm/joint_trajectory"
+    right_gripper_topic: "/right_gripper/command"
+    left_gripper_topic: "/left_gripper/command"
+    reset_topic: "/sim/reset"
+    command_topic: "/data_recorder/command"
+    status_topic: "/data_recorder/status"

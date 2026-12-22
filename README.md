@@ -6,6 +6,8 @@
 - `folding_env.py`：Gymnasium 环境 `FoldingEnv`（注册为 `FoldingEnv-v0`）
 - `ros2_ws/`：ROS 2（Humble）工作区，`folding_sim` 包提供 `sim_robot_node` 仿真桥
 - `.venv-mujoco4/`：Python 3.12 虚拟环境（`mujoco==4.2.0`, `gymnasium==1.4.0`, `numpy`）
+- `.venv-lerobot/`：Python 3.12 虚拟环境（`lerobot[dataset]`，数据录制节点用它写 LeRobot 数据集；已加入 `.gitignore`）
+- `datasets/`：录制出的 LeRobot 数据集默认目录（已加入 `.gitignore`）
 
 ## 快速开始
 ```bash
@@ -101,13 +103,28 @@ msg.points = [pt]
 ```
 节点参数在 `ros2_ws/src/folding_sim/config/folding_sim.yaml`（`control_rate`、`randomize`、`auto_reset`、`max_episode_steps`、`camera_fps`、`image_width/height`、话题名、`worker_python`/`model` 等）。
 
-### 模拟 VR 桥接节点（`folding_teleop/mock_vr_bridge_node`，无 VR 硬件测试用）
+### VR 桥接节点（`folding_teleop/vr_bridge_node`，多后端可插拔）
 
-模拟 `vr_bridge_node`，按 30 Hz 发布 `/vr/right_controller/pose`、`/vr/left_controller/pose`、`/vr/inputs`、`/vr/status`，用终端键盘控制（必须在交互终端里运行）：
+负责从 VR 头显/手柄或游戏手柄采集数据，按 30 Hz 发布 `/vr/right_controller/pose`、`/vr/left_controller/pose`、`/vr/inputs`、`/vr/status`。不同品牌设备获取数据的方式不同，节点用 `backend` 参数选择后端（实现位于 `folding_teleop/backends/`，均继承 `VrBackend` 接口，便于继续扩展新设备）：
+
+| `backend` | 适用设备 | 说明 |
+|---|---|---|
+| `mock` | 无硬件测试 | 默认后端，终端键盘控制（见下表） |
+| `openvr` | HTC Vive、Valve Index 等 SteamVR 手柄；Quest/Pico 经 SteamVR 串流 | 需要 `pip install openvr` 和运行中的 SteamVR；读取 standing universe 位姿、扳机、握持键 |
+| `gamepad` | Xbox / PlayStation / Switch Pro 等 Linux 手柄 | 读取 `/dev/input/js*`（无常驻 Python 依赖）；左右摇杆移左右臂、十字键上下移 z、LT/RT 夹爪、LB/RB 作为 clutch（轴号/按键号可在 yaml 中改） |
+| `udp` | 自研 App / WebXR / 手机 / 其他数据源 | 监听 UDP 端口（默认 8765），接收 JSON 数据报（格式见 `NODE.md` 第 2 节） |
 
 ```bash
-ros2 run folding_teleop mock_vr_bridge_node
+ros2 launch folding_teleop vr_bridge.launch.py backend:=mock     # 或 openvr / gamepad / udp
+# 等价于：
+ros2 run folding_teleop vr_bridge_node --ros-args \
+  --params-file install/folding_teleop/share/folding_teleop/config/vr_bridge.yaml \
+  -p backend:=openvr
 ```
+
+参数文件：`ros2_ws/src/folding_teleop/config/vr_bridge.yaml`（包含所有后端参数；`backend` 切换后端，`publish_rate`/`frame_id`/话题名，以及各后端专用 `move_speed`、`openvr_app_type`、`gamepad_*`、`udp_*`）。
+
+`mock` 后端按键（必须在交互终端里运行；旧的 `ros2 run folding_teleop mock_vr_bridge_node` 仍可用，等价于 `backend:=mock`）：
 
 | 按键 | 作用 |
 |---|---|
@@ -117,8 +134,6 @@ ros2 run folding_teleop mock_vr_bridge_node
 | `Z` / `X` | 切换右 / 左夹爪（闭 ↔ 开，对应 trigger 1/0） |
 | `R` | 发布 `/sim/reset` 重置仿真并松开 clutch |
 | `Ctrl+C`（或关闭 stdin） | 退出 |
-
-参数：`publish_rate=30.0`、`move_speed=0.12`（m/s）、`key_hold_time=0.10`（s）、`vr_to_robot_matrix`（与 `vr_retarget_node` 保持一致）。
 
 ### 机械臂执行节点（`folding_control/arm_controller_node`）
 
@@ -144,7 +159,8 @@ ros2 run folding_control arm_controller_node --ros-args --params-file \
 
 完整 VR 遥操作链路：
 ```
-/vr/*_controller/pose + /vr/inputs
+VR 手柄/头显或游戏手柄 -> vr_bridge_node（backend=mock|openvr|gamepad|udp）
+  -> /vr/*_controller/pose + /vr/inputs
   -> vr_retarget_node -> /<arm>_arm/target_pose + /<arm>_gripper/command
   -> arm_controller_node (IK) -> /<arm>_arm/joint_trajectory
   -> sim_robot_node (MuJoCo 4) -> /joint_states, /sim/cloth_state, /sim/status, /sim/observation, /camera/...
@@ -152,7 +168,7 @@ ros2 run folding_control arm_controller_node --ros-args --params-file \
 
 ### VR 重定向节点（`folding_teleop/vr_retarget_node`）
 
-`vr_bridge_node`（负责采集 VR 硬件输入）由另一人实现；本节点只订阅其标准话题并输出机器人目标：
+本节点订阅 `vr_bridge_node` 发布的标准话题并输出机器人目标：
 
 **订阅**
 - `/vr/right_controller/pose`、`/vr/left_controller/pose`：`geometry_msgs/PoseStamped`（VR 跟踪坐标系，默认 OpenXR：x 右、y 上、-z 前）
@@ -181,5 +197,61 @@ source /opt/ros/humble/setup.bash
 cd ~/桌面/robot/ros2_ws && source install/setup.bash
 ros2 run folding_teleop vr_retarget_node --ros-args \
   --params-file install/folding_teleop/share/folding_teleop/config/vr_retarget.yaml
+```
+
+### 数据录制节点（`folding_teleop/data_recorder_node`，LeRobot 数据集格式）
+
+录制遥操作示教 episode 并写成 **LeRobot 数据集**（lerobot 0.7.x / codebase v3.x：`meta/info.json`、`meta/episodes/*.parquet`、`meta/tasks.parquet`、`data/*.parquet`、`videos/*.mp4`，可直接用 `LeRobotDataset(repo_id, root=...)` 读取/训练）。实际写盘由 `lerobot_worker.py` 子进程用官方 `lerobot` 库的 `LeRobotDataset` 完成（LeRobot 需要 Python ≥ 3.12 / numpy 2，而 ROS Humble 的 rclpy 是 Python 3.10，因此和 `sim_robot_node` 一样采用主从进程架构）。
+
+**安装 lerobot（已完成；重建环境时执行）**
+```bash
+cd ~/桌面/robot
+uv venv --python 3.12 .venv-lerobot
+uv pip install --python .venv-lerobot/bin/python "lerobot[dataset]"
+```
+> 节点默认自动寻找 `~/桌面/robot/.venv-lerobot/bin/python`；换路径可设环境变量 `FOLDING_LEROBOT_PYTHON` 或参数 `worker_python`。
+
+**启动**
+```bash
+ros2 launch folding_teleop data_recorder.launch.py
+# 指定数据集目录 / 任务描述：
+ros2 launch folding_teleop data_recorder.launch.py \
+  dataset_root:=/home/user/data/folding task:="fold the t-shirt"
+# 或 ros2 run：
+ros2 run folding_teleop data_recorder_node --ros-args \
+  --params-file install/folding_teleop/share/folding_teleop/config/data_recorder.yaml
+```
+> 录制需要仿真发布相机：启动 `sim_robot_node` 时 `publish_camera:=true`（默认），并建议把 `camera_fps` 设为不小于 `record_rate`（默认 10 Hz），例如 `-p camera_fps:=10.0`。
+
+**数据集每帧特征（与 `FoldingEnv` 对齐）**
+| 特征 | 类型/形状 | 来源 |
+|---|---|---|
+| `observation.state` | `float32[64]` | `/sim/observation`（与 `FoldingEnv` 64 维观测一致） |
+| `observation.images.overhead` | video `(480, 640, 3)` | `/camera/color/image_raw` |
+| `action` | `float32[14]` | 12 臂关节目标（按关节限位归一化到 [-1,1]）+ 2 夹爪（`1 - 2*open`），与 `FoldingEnv` 14 维动作空间一致 |
+
+**订阅**：`/sim/observation`、`/camera/color/image_raw`、`/joint_states`、`/right_arm/joint_trajectory`、`/left_arm/joint_trajectory`、`/right_gripper/command`、`/left_gripper/command`、`/sim/reset`、`/data_recorder/command`  
+**发布**：`/data_recorder/status`（1 Hz JSON：录制状态、缓冲帧数、总 episode/帧数、数据集路径等）
+
+**episode 控制**
+- 每次 `/sim/reset` 自动保存当前 episode 并开始新 episode（`save_on_reset=true`）；短于 `min_episode_frames` 的 episode 自动丢弃。
+- `/data_recorder/command`（`std_msgs/String`）支持：`save`、`discard`、`pause`、`resume`、`stop`（保存并暂停）；也接受 JSON `{"cmd": "save"}`。
+  ```bash
+  ros2 topic pub --once /data_recorder/command std_msgs/msg/String "{data: save}"
+  ros2 topic pub --once /data_recorder/command std_msgs/msg/String "{data: discard}"
+  ```
+- 交互终端按键：`S` 保存当前 episode、`D` 丢弃、`P` 暂停/继续、`Q` 保存并退出（`Ctrl+C` 也会先保存当前 episode）。
+- 每次保存同时写出视频/parquet；退出时调用 `finalize()` 写元数据统计。数据集目录已有 `meta/info.json` 时会自动 `resume` 追加 episode。
+
+**参数**：`ros2_ws/src/folding_teleop/config/data_recorder.yaml`（`record_rate=10.0`、`min_episode_frames=10`、`save_on_reset`、`recording_enabled`、`task`、`repo_id="local/dual_arm_folding"`、`dataset_root`（默认 `~/桌面/robot/datasets/dual_arm_folding`）、`robot_type`、`use_videos`、`worker_python`、关节限位、话题名等）。
+
+**读取验证示例**
+```bash
+.venv-lerobot/bin/python - <<'EOF'
+from lerobot.datasets.lerobot_dataset import LeRobotDataset
+ds = LeRobotDataset("local/dual_arm_folding", root="datasets/dual_arm_folding")
+print(ds)
+print(ds[0]["observation.state"].shape, ds[0]["action"].shape, ds[0]["task"])
+EOF
 ```
 

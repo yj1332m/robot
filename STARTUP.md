@@ -78,19 +78,39 @@ ros2 launch folding_control arm_controllers.launch.py
 
 ---
 
-## 终端 4：模拟 VR 桥（`mock_vr_bridge_node`，键盘控制）
+## 终端 4：VR 桥接节点（`vr_bridge_node`，按设备选择后端）
+
+所有后端都发布相同的 `/vr/*` 话题，用 `backend:=...` 选择设备对应的后端：
 
 ```bash
 cd ~/桌面/robot/ros2_ws
 source /opt/ros/humble/setup.bash
 source install/setup.bash
-ros2 run folding_teleop mock_vr_bridge_node
+
+# 无硬件：键盘模拟（默认 mock 后端，也可继续用 ros2 run folding_teleop mock_vr_bridge_node）
+ros2 launch folding_teleop vr_bridge.launch.py backend:=mock
+
+# SteamVR / OpenVR 手柄（HTC Vive、Valve Index；Quest/Pico 先用 SteamVR 串流）
+#   需要：pip install openvr，并先启动 SteamVR
+ros2 launch folding_teleop vr_bridge.launch.py backend:=openvr
+
+# Linux 游戏手柄（Xbox / PlayStation / Switch Pro，设备 /dev/input/js0）
+ros2 launch folding_teleop vr_bridge.launch.py backend:=gamepad
+
+# 通用 UDP JSON 数据源（自研 App / WebXR / 手机，默认监听 0.0.0.0:8765）
+ros2 launch folding_teleop vr_bridge.launch.py backend:=udp
 ```
 
-- 必须在这个**交互终端**里直接按键（先鼠标点一下窗口让它获得焦点）。
-- 启动会打印按键说明。
+- 参数文件：`install/folding_teleop/share/folding_teleop/config/vr_bridge.yaml`（包含所有后端参数，如 `gamepad_device`、`gamepad_*` 轴映射、`udp_port` 等）。
+- 也可用 `ros2 run` 覆盖单个参数，例如：
+  ```bash
+  ros2 run folding_teleop vr_bridge_node --ros-args \
+    --params-file install/folding_teleop/share/folding_teleop/config/vr_bridge.yaml \
+    -p backend:=gamepad -p gamepad_device:=/dev/input/js0
+  ```
+- `mock` 后端必须在这个**交互终端**里直接按键（先鼠标点一下窗口让它获得焦点），启动会打印按键说明。
 
-### 按键说明
+### mock 后端按键说明
 
 | 按键 | 作用 |
 |---|---|
@@ -107,7 +127,18 @@ ros2 run folding_teleop mock_vr_bridge_node
 | `R` | 重置仿真（`/sim/reset`）并松开 clutch |
 | `Ctrl+C` | 退出 |
 
-> 可选参数：`-p move_speed:=0.2` 调快移动速度（默认 0.12 m/s），`-p publish_rate:=30.0` 发布频率。
+### gamepad 后端默认按键说明
+
+| 输入 | 作用 |
+|---|---|
+| 左摇杆 | 移动左臂（水平面） |
+| 右摇杆 | 移动右臂（水平面） |
+| 十字键 上 / 下 | 两臂向上 / 向下（z） |
+| LB / RB（按键 4 / 5） | 左 / 右 clutch |
+| LT / RT（轴 4 / 5） | 左 / 右夹爪 |
+
+> 其它手柄若轴/按键编号不同，可在 `vr_bridge.yaml` 里改 `gamepad_*` 参数（或命令行 `-p gamepad_grip_buttons:="[4, 5]"` 等）。
+> mock 后端可选参数：`-p move_speed:=0.2` 调快移动速度（默认 0.12 m/s），`-p publish_rate:=30.0` 发布频率。
 
 ---
 
@@ -147,20 +178,66 @@ ros2 run rqt_image_view rqt_image_view /camera/color/image_raw
 
 ---
 
+## 终端 6（录制数据时）：数据录制节点（`data_recorder_node`，LeRobot 格式）
+
+录制前确认：
+- 终端 1 的仿真**开启相机**：启动命令里 `publish_camera:=true`（默认就是 true），并把 `camera_fps` 设成不小于 `record_rate`（默认 10 Hz），例如：
+  ```bash
+  ros2 run folding_sim sim_robot_node --ros-args \
+    --params-file install/folding_sim/share/folding_sim/config/folding_sim.yaml \
+    -p publish_camera:=true -p camera_fps:=10.0 -p show_viewer:=true
+  ```
+- 已安装 `.venv-lerobot`（仓库目录下已有；若没有，按 README “数据录制节点”一节用 `uv` 安装 `lerobot[dataset]`）。
+
+启动录制节点（独立交互终端，方便按键）：
+
+```bash
+cd ~/桌面/robot/ros2_ws
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+ros2 launch folding_teleop data_recorder.launch.py
+# 可选：指定数据集目录（默认 ~/桌面/robot/datasets/dual_arm_folding）
+# ros2 launch folding_teleop data_recorder.launch.py dataset_root:=/home/user/data/folding
+```
+
+- 正常输出会显示 `data_recorder_node ready: rate=10.0 Hz, repo_id=local/dual_arm_folding, root=...`。
+- 录制流程：每次在终端 4 按 `R`（发布 `/sim/reset`）时，录制节点会先把上一段 episode 编码保存进 LeRobot 数据集，然后清空缓存开始新 episode；太短的（<10 帧）自动丢弃。
+- 录制节点终端按键：
+
+| 按键 | 作用 |
+|---|---|
+| `S` | 保存当前 episode（不等 reset） |
+| `D` | 丢弃当前 episode |
+| `P` | 暂停 / 继续录制 |
+| `Q` / `Ctrl+C` | 保存当前 episode 并退出（退出时会 `finalize()` 写完整元数据） |
+
+- 也可以用话题控制：
+  ```bash
+  ros2 topic pub --once /data_recorder/command std_msgs/msg/String "{data: save}"
+  ros2 topic pub --once /data_recorder/command std_msgs/msg/String "{data: discard}"
+  ros2 topic pub --once /data_recorder/command std_msgs/msg/String "{data: pause}"
+  ros2 topic pub --once /data_recorder/command std_msgs/msg/String "{data: resume}"
+  ```
+- 查看录制状态：`ros2 topic echo /data_recorder/status`（`buffered_frames`、`total_episodes`、`total_frames`、`dataset_root` 等）。
+- 数据集特征：`observation.state`（64 维，与 `FoldingEnv` 观测一致）、`observation.images.overhead`（俯视相机视频）、`action`（14 维，与 `FoldingEnv` 动作空间一致）。
+
+---
+
 ## 测试顺序建议
 
-1. 依次启动终端 1、2、3、4，等 1~2 秒。
+1. 依次启动终端 1、2、3、4（终端 4 按设备选 `backend`；无硬件就选 `mock`），等 1~2 秒。
 2. 在终端 4 先按一次 **`R`** 重置仿真（双臂回 ready、布料重新摆放）。
 3. 按 **`G`** 抓住右 clutch → 按 `W/A/S/D/Q/E` 移动右手柄，看窗口里右臂跟随；终端 5 的 `/right_arm/status` 应在 `moving` 和 `reached` 之间切换。
 4. 按 **`Z`** 测试右夹爪闭合/张开。
 5. 按 **`H`** 抓住左 clutch → `I/J/K/L/U/O` 测试左臂；**`X`** 测试左夹爪。
 6. 再按 `G`/`H` 松开 clutch，机器人停止跟随并保持当前位置。
+7. 录制数据时启动终端 6；按一次 `R` 开始新 episode，操作完成后按 `R`（自动保存并开始下一段），或按 `S` 保存；最后在终端 6 按 `Q` 保存退出。
 
 ---
 
 ## 关闭
 
-在每个终端里按 `Ctrl+C`（先关终端 4，再关终端 2/3/1）。
+在每个终端里按 `Ctrl+C`（先关终端 6 让它保存当前 episode，再关终端 4，再关终端 2/3/1）。
 
 如果终端 4 键盘模式异常（比如异常退出后按键无回显），在终端里执行：
 

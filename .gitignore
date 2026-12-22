@@ -3,6 +3,8 @@
 # Python caches
 __pycache__/
 *.pyc
+# Recorded datasets (LeRobot format)
+datasets/
 # IDE
 .idea/
 # ROS 2 / colcon build artifacts

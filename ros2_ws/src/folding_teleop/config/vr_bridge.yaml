@@ -1,0 +1,49 @@
+vr_bridge_node:
+  ros__parameters:
+    # Backend selection: mock | openvr | gamepad | udp
+    #   mock    : keyboard in the terminal (no hardware, for testing)
+    #   openvr  : SteamVR / OpenVR controllers (Vive, Index, Quest/Pico via SteamVR streaming)
+    #   gamepad : Linux joystick/gamepad at /dev/input/js* (Xbox, PlayStation, Switch Pro, ...)
+    #   udp     : JSON-over-UDP from any custom app (WebXR, phone, script)
+    backend: "mock"
+
+    publish_rate: 30.0
+    frame_id: "vr_world"
+    left_pose_topic: "/vr/left_controller/pose"
+    right_pose_topic: "/vr/right_controller/pose"
+    inputs_topic: "/vr/inputs"
+    status_topic: "/vr/status"
+    sim_reset_topic: "/sim/reset"
+
+    # ---------------- mock backend ----------------
+    move_speed: 0.12            # m/s while a movement key is held
+    key_hold_time: 0.10         # s each key event keeps moving
+    # VR tracking -> robot world rotation (must match vr_retarget_node)
+    vr_to_robot_matrix: [0.0, 0.0, -1.0,
+                         -1.0, 0.0, 0.0,
+                         0.0, 1.0, 0.0]
+
+    # ---------------- openvr backend ----------------
+    # Requires `pip install openvr` and a running SteamVR runtime.
+    openvr_app_type: "background"   # background | other | overlay
+
+    # ---------------- gamepad backend ----------------
+    gamepad_device: "/dev/input/js0"
+    gamepad_move_speed: 0.12        # m/s at full stick deflection
+    gamepad_deadzone: 0.15
+    gamepad_left_xy_axes: [0, 1]    # left stick x, y
+    gamepad_right_xy_axes: [2, 3]   # right stick x, y
+    gamepad_left_z_axis: 7          # D-pad Y (up/down), -1 disables
+    gamepad_right_z_axis: 7
+    gamepad_trigger_axes: [4, 5]    # [left, right] LT/RT, -1 disables
+    gamepad_trigger_rest: -32767
+    gamepad_trigger_full: 32767
+    gamepad_grip_buttons: [4, 5]    # [left, right] LB/RB, -1 disables
+    gamepad_vr_to_robot_matrix: [0.0, 0.0, -1.0,
+                                 -1.0, 0.0, 0.0,
+                                 0.0, 1.0, 0.0]
+
+    # ---------------- udp backend ----------------
+    udp_host: "0.0.0.0"
+    udp_port: 8765
+    udp_timeout: 1.0

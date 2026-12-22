@@ -4,10 +4,12 @@
 每个节点名和话题名后面括号里是中文含义，方便对照。
 
 > 当前仓库已实现的节点：
+> - `vr_bridge_node`（VR 桥接节点，多后端可插拔：mock / openvr / gamepad / udp）
 > - `vr_retarget_node`（VR 重定向节点）
 > - `arm_controller_node`（机械臂执行节点，左右臂各一个实例）
 > - `sim_robot_node`（MuJoCo 仿真桥节点）
-> - `mock_vr_bridge_node`（模拟 VR 桥接节点，无 VR 硬件时用键盘/字节输入假扮 `vr_bridge_node`）
+> - `data_recorder_node`（数据录制节点，录制为 LeRobot 数据集格式）
+> - `mock_vr_bridge_node`（模拟 VR 桥接节点，等价于 `vr_bridge_node` 的 mock 后端，兼容旧启动命令）
 >
 > 由另一人实现/后续实现的节点在文末“外部与后续节点”中说明。
 
@@ -16,10 +18,11 @@
 ## 1. 节点逻辑关系总览
 
 ```
-VR 手柄/头显（VR 硬件）
+VR 手柄/头显或游戏手柄（VR/手柄硬件）
    │  手柄位姿、扳机、握持键、按键
    ▼
-vr_bridge_node（VR 桥接节点，对方实现，不在本仓库）
+vr_bridge_node（VR 桥接节点，按 backend 参数选择后端）
+   │  后端 backend：mock（键盘）/ openvr（SteamVR）/ gamepad（Linux 手柄）/ udp（通用网络 JSON）
    │  /vr/left_controller/pose（左手柄位姿）
    │  /vr/right_controller/pose（右手柄位姿）
    │  /vr/inputs（VR 按键/扳机 JSON）、/vr/status（VR 追踪状态）
@@ -40,14 +43,19 @@ arm_controller_node（机械臂执行节点，left_arm_controller / right_arm_co
 sim_robot_node（MuJoCo 仿真桥节点）
    │  执行关节轨迹 / 夹爪命令 / 重置，推进 MuJoCo 4 仿真
    ▼
-观测话题（发给 vr_retarget / arm_controller / 后续 policy / data_recorder）
-   ├─ /joint_states（机器人关节状态） ──────► vr_retarget_node（算当前 TCP）、arm_controller_node（IK 当前关节）
+观测话题（发给 vr_retarget / arm_controller / data_recorder / 后续 policy）
+   ├─ /joint_states（机器人关节状态） ──────► vr_retarget_node（算当前 TCP）、arm_controller_node（IK 当前关节）、data_recorder_node
    ├─ /sim/cloth_state（衣物状态 JSON）
    ├─ /sim/status（仿真状态 JSON）
-   ├─ /sim/observation（64 维观测向量）
-   └─ /camera/color/image_raw（俯视相机图像）
+   ├─ /sim/observation（64 维观测向量） ──────► data_recorder_node（observation.state）
+   └─ /camera/color/image_raw（俯视相机图像） ──► data_recorder_node（observation.images.overhead）
+       ▲
+       │ 同时订阅臂关节轨迹/夹爪命令（拼 action）、/data_recorder/command、/sim/reset（分段）
+       ▼
+data_recorder_node（数据录制节点）──► LeRobot 数据集（meta/info.json + parquet + mp4）
 
 /sim/reset（仿真重置）──► sim_robot_node（重置仿真） 且 ──► vr_retarget_node（松开 clutch、目标回 ready）
+                                                      且 ──► data_recorder_node（保存当前 episode、开新 episode）
 ```
 
 要点：
@@ -56,10 +64,84 @@ sim_robot_node（MuJoCo 仿真桥节点）
 - **夹爪命令由 `vr_retarget_node` 直接发到 `sim_robot_node`**，不经过 `arm_controller_node`。
 - **`/joint_states` 同时被 `vr_retarget_node` 和 `arm_controller_node` 订阅**：前者用它做正运动学得到当前 TCP，后者用它作为 IK 初值。
 - 左右臂各有一个 `arm_controller_node` 实例（节点名 `left_arm_controller` / `right_arm_controller`），话题按 `left_arm` / `right_arm` 区分。
+- **`data_recorder_node` 只读话题、不改控制链**：把观测（接口与 `FoldingEnv` 64 维观测一致）、图像、动作（与 `FoldingEnv` 14 维动作空间一致）按 episode 写成 LeRobot 数据集；实际写盘由 `.venv-lerobot` 里的 `lerobot_worker.py` 子进程用官方 `LeRobotDataset` 完成。
 
 ---
 
-## 2. vr_retarget_node（VR 重定向节点）
+## 2. vr_bridge_node（VR 桥接节点，多后端）
+
+**作用**：从 VR 头显/手柄或游戏手柄采集手柄位姿和按键，统一转换成 `/vr/*` 标准话题发布给 `vr_retarget_node`。不同品牌设备的数据获取方式不同，因此节点采用**可插拔后端**架构：用参数 `backend` 选择后端，每个后端实现独立模块，负责把各自 SDK/设备的原始数据归一化为统一的位姿 + 扳机/握持状态。
+
+**实现文件**：`ros2_ws/src/folding_teleop/folding_teleop/vr_bridge_node.py`
+**后端目录**：`ros2_ws/src/folding_teleop/folding_teleop/backends/`（`base.py` 定义 `VrBackend` 接口与 `ControllerState`/`VrState` 数据类型；`mock.py`、`openvr.py`、`gamepad.py`、`udp.py` 为各后端实现）
+**启动命令**：`ros2 launch folding_teleop vr_bridge.launch.py backend:=<后端名>`，或 `ros2 run folding_teleop vr_bridge_node --ros-args --params-file .../vr_bridge.yaml -p backend:=<后端名>`
+
+### 后端列表（`backend` 参数）
+
+| 后端名 | 适用设备 | 数据来源方式 | 说明 |
+|---|---|---|---|
+| `mock` | 无硬件测试 | 终端键盘/标准输入 | 默认后端；按键：WASD/QE 移右手柄、IJKL/UO 移左手柄、G/H 切换左右 clutch、Z/X 切换左右夹爪、R 重置仿真（发布 `/sim/reset`） |
+| `openvr` | HTC Vive、Valve Index 等 SteamVR 手柄；Quest/Pico 通过 SteamVR 串流（ALVR / Virtual Desktop / Steam Link / WiVRn） | OpenVR Python 绑定（需 `pip install openvr` + 运行中的 SteamVR） | 读取左右手 `TrackedDeviceClass_Controller` 的 standing universe 位姿、扳机（axis 0）、握持键（`k_EButton_Grip`）；支持别名 `steamvr`/`vive`/`index` |
+| `gamepad` | Xbox / PlayStation / Switch Pro 等 Linux 游戏手柄 | `/dev/input/js*` 内核 joystick API（纯标准库，无额外依赖） | 左右摇杆控制左右臂水平移动（积分成虚拟手柄位姿，与 mock 同样的 clutch 相对映射），十字键上下控制 z，LT/RT 控制夹爪，LB/RB 作为 clutch；支持别名 `joystick`/`evdev`/`js` |
+| `udp` | 自研 App、Quest/Pico 浏览器 WebXR、手机、其他通用数据源 | UDP JSON 数据报（纯标准库） | 默认监听 `0.0.0.0:8765`；发包格式见下文“UDP 协议”；支持别名 `network` |
+
+> 选哪个后端：SteamVR 生态（需要 PC 运行 SteamVR）选 `openvr`；直接插 USB/蓝牙的游戏手柄选 `gamepad`；自己写发送端/WebXR 选 `udp`；没有硬件测试整条链路选 `mock`。
+
+### 节点参数（`ros2_ws/src/folding_teleop/config/vr_bridge.yaml`）
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `backend` | `"mock"` | 后端名：`mock` / `openvr` / `gamepad` / `udp`（及别名） |
+| `publish_rate` | `30.0` | 发布频率 Hz |
+| `frame_id` | `"vr_world"` | 位姿消息 `header.frame_id` |
+| `left_pose_topic` / `right_pose_topic` | `/vr/left_controller/pose` / `/vr/right_controller/pose` | 手柄位姿话题 |
+| `inputs_topic` | `/vr/inputs` | 按键 JSON 话题 |
+| `status_topic` | `/vr/status` | 状态 JSON 话题 |
+| `sim_reset_topic` | `/sim/reset` | 后端请求重置时转发的话题 |
+| `move_speed` / `key_hold_time` / `vr_to_robot_matrix` | `0.12` / `0.10` / 默认映射矩阵 | mock 后端专用（与旧版 `mock_vr_bridge_node` 参数兼容） |
+| `openvr_app_type` | `"background"` | openvr 后端：`background` / `other` / `overlay` |
+| `gamepad_*` | 见 yaml | gamepad 后端：设备路径 `gamepad_device`、速度、死区、摇杆/扳机/握持键映射轴号、`gamepad_vr_to_robot_matrix` |
+| `udp_host` / `udp_port` / `udp_timeout` | `0.0.0.0` / `8765` / `1.0` | udp 后端监听地址、端口、超时（秒） |
+
+> 节点启动时会声明所有后端的参数，因此一份 YAML 可以同时配置所有后端，切换设备只需改 `backend`（或 launch 参数 `backend:=...`）。
+
+### 发布话题
+
+| 话题（中文含义） | 消息类型 | 频率 | 说明 |
+|---|---|---|---|
+| `/vr/left_controller/pose`（左手柄位姿） | `geometry_msgs/PoseStamped`（带时间戳的位姿消息） | 30 Hz（仅追踪有效时发布） | VR 跟踪坐标系下的位置 + 四元数朝向 |
+| `/vr/right_controller/pose`（右手柄位姿） | `geometry_msgs/PoseStamped`（带时间戳的位姿消息） | 30 Hz（仅追踪有效时发布） | 同上，右手柄 |
+| `/vr/inputs`（VR 输入 JSON） | `std_msgs/String`（字符串消息） | 30 Hz | JSON：`trigger_left/right`（0~1）、`grip_left/right`（布尔）、`tracking`（追踪是否有效） |
+| `/vr/status`（VR 状态 JSON） | `std_msgs/String`（字符串消息） | 30 Hz | JSON：`tracking`、`connected`、`backend`、`frame_id`、`left_valid/right_valid`，以及后端附加信息（设备号、按键、收包统计等） |
+| `/sim/reset`（仿真重置） | `std_msgs/String`（字符串消息） | 事件触发 | 后端请求重置时转发（目前 mock 按 R 键触发） |
+
+### UDP 协议（`udp` 后端）
+
+每个 UDP 数据报是一个 UTF-8 JSON 对象（发送到本机 `udp_port`）：
+
+```json
+{
+  "left":  {"pose": [x, y, z, qx, qy, qz, qw], "trigger": 0.0, "grip": false},
+  "right": {"pose": [x, y, z, qx, qy, qz, qw], "trigger": 0.0, "grip": false},
+  "tracking": true
+}
+```
+
+- 位姿使用 VR 跟踪坐标系（x 右、y 上、-z 前，与 OpenXR/OpenVR 一致），四元数顺序 `x, y, z, w`。
+- `pose` 也可写成 `{"position": [x,y,z], "orientation": [qx,qy,qz,qw]}`；`left`/`right` 也可省略 `pose` 只用 `position`/`orientation`。
+- 支持扁平别名：`left_pos`/`right_pos`、`left_quat`/`right_quat`、`trigger_left`/`trigger_right`、`grip_left`/`grip_right`。
+- 未提供的字段保持上一次的值；某个手柄在收到过位姿后才会发布位姿；超过 `udp_timeout` 未收到数据包视为追踪丢失（`tracking=false`）。
+
+### 新增后端的方法
+
+1. 在 `folding_teleop/backends/` 新建模块，继承 `VrBackend`（实现 `poll(now, dt) -> VrState`、可选 `close()`）。
+2. 设置类属性 `name`、`description`、`PARAMS`（`{参数名: (默认值, 说明)}`，节点会自动声明）。
+3. 在 `backends/__init__.py` 的 `BACKENDS` 中注册（可选在 `ALIASES` 加别名）。
+4. 在 `config/vr_bridge.yaml` 中补充该后端参数即可。
+
+---
+
+## 3. vr_retarget_node（VR 重定向节点）
 
 **作用**：把手柄位姿和按键重定向为机器人末端的 TCP 目标位姿和夹爪开合指令。使用 clutch（握持键）相对映射：按住握持键才开始跟随手柄移动，松开则保持目标不动；支持坐标轴映射、工作空间缩放和限幅、追踪丢失保护。
 
@@ -89,7 +171,7 @@ sim_robot_node（MuJoCo 仿真桥节点）
 
 ---
 
-## 3. arm_controller_node（机械臂执行节点）
+## 4. arm_controller_node（机械臂执行节点）
 
 **作用**：机械臂低层执行。订阅末端 TCP 目标位姿和当前关节状态，用阻尼最小二乘 IK（逆运动学）求解 6 个关节目标角，做关节限位、单步限幅和速度限制后，发布关节轨迹给仿真桥/真机驱动。左右臂各启动一个实例：`left_arm_controller`（左臂控制器）和 `right_arm_controller`（右臂控制器）。
 
@@ -115,7 +197,7 @@ sim_robot_node（MuJoCo 仿真桥节点）
 
 ---
 
-## 4. sim_robot_node（MuJoCo 仿真桥节点）
+## 5. sim_robot_node（MuJoCo 仿真桥节点）
 
 **作用**：拥有 MuJoCo 4 布料折叠仿真（通过子进程 `sim_worker.py` 在 `.venv-mujoco4` 的 Python 3.12 里运行 `FoldingEnv`）。按控制频率推进物理，执行关节轨迹（按时间线性插值）、夹爪开合和重置，发布关节状态、衣物状态、观测向量和相机图像。
 
@@ -144,14 +226,68 @@ sim_robot_node（MuJoCo 仿真桥节点）
 
 ---
 
-## 5. 话题总览表
+## 6. data_recorder_node（数据录制节点，LeRobot 格式）
+
+**作用**：录制遥操作示教 episode，按 LeRobot 数据集格式（lerobot 0.7 / codebase v3.x：`meta/info.json` + `meta/episodes/*.parquet` + `meta/tasks.parquet` + `data/*.parquet` + `videos/*.mp4`）保存到本地。每帧数据与 MuJoCo `FoldingEnv` 对齐：
+
+| 特征 | dtype / 形状 | 来源 |
+|---|---|---|
+| `observation.state` | `float32[64]` | `/sim/observation`（与 `FoldingEnv` 64 维观测完全一致） |
+| `observation.images.overhead` | video (480, 640, 3) | `/camera/color/image_raw`（RGB） |
+| `action` | `float32[14]` | `[right_arm_joint_1..6, left_arm_joint_1..6, right_gripper, left_gripper]`，关节用关节限位归一化到 [-1, 1]，夹爪 `1 - 2*open`（-1 全开、+1 全闭），与 `FoldingEnv` 动作空间一致 |
+
+**实现文件**：`ros2_ws/src/folding_teleop/folding_teleop/data_recorder_node.py`（ROS 节点，Python 3.10）+ `lerobot_worker.py`（写盘子进程，运行在 `~/桌面/robot/.venv-lerobot` 的 Python 3.12 中，使用官方 `lerobot` 的 `LeRobotDataset`）
+**启动命令**：`ros2 launch folding_teleop data_recorder.launch.py` 或 `ros2 run folding_teleop data_recorder_node --ros-args --params-file .../data_recorder.yaml`
+
+### 订阅话题
+
+| 话题（中文含义） | 消息类型 | 来自 | 说明 |
+|---|---|---|---|
+| `/sim/observation`（仿真观测向量） | `std_msgs/Float32MultiArray` | `sim_robot_node` | 作为 `observation.state`（64 维） |
+| `/camera/color/image_raw`（相机图像） | `sensor_msgs/Image` | `sim_robot_node` | RGB 图像；仿真需开启相机（`publish_camera:=true`） |
+| `/joint_states`（关节状态） | `sensor_msgs/JointState` | `sim_robot_node` | 无轨迹命令时作为臂目标回退值 |
+| `/right_arm/joint_trajectory`、`/left_arm/joint_trajectory`（关节轨迹） | `trajectory_msgs/JointTrajectory` | `arm_controller_node` | 取位置目标（并归一化）作为 `action` 的 12 个臂关节分量 |
+| `/right_gripper/command`、`/left_gripper/command`（夹爪命令） | `std_msgs/Float32` | `vr_retarget_node` | 1 开 0 闭 → `action` 的夹爪分量 `1 - 2*open` |
+| `/sim/reset`（仿真重置） | `std_msgs/String` | 外部/模拟 VR 桥 | episode 分界：保存当前 episode（`save_on_reset`）并开始新 episode，清掉旧缓存避开重置前数据 |
+| `/data_recorder/command`（录制命令） | `std_msgs/String` | 外部脚本/终端 | 纯文本或 JSON `{"cmd": ...}`：`save`、`discard`、`pause`、`resume`、`stop`（保存并暂停） |
+
+> 录制节点还支持在交互终端里按键：`S` 保存当前 episode、`D` 丢弃、`P` 暂停/继续、`Q` 保存并退出（`Ctrl+C` 也会先保存当前 episode）。
+
+### 发布话题
+
+| 话题（中文含义） | 消息类型 | 频率 | 说明 |
+|---|---|---|---|
+| `/data_recorder/status`（录制状态 JSON） | `std_msgs/String` | 1 Hz | `recording`、`buffered_frames`、`total_episodes`、`total_frames`、`dataset_root`、`repo_id`、`task`、`has_observation`、`has_image`、`last_message` 等 |
+
+### 主要参数（`ros2_ws/src/folding_teleop/config/data_recorder.yaml`）
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `record_rate` | `10.0` | 帧率 Hz（LeRobot fps 取整；建议 ≤ 仿真 `camera_fps` 以保证每帧图像新鲜） |
+| `min_episode_frames` | `10` | 短于此帧数的 episode 自动丢弃 |
+| `save_on_reset` | `true` | 收到 `/sim/reset` 时自动保存当前 episode |
+| `recording_enabled` | `true` | 启动后是否立即录制 |
+| `reset_grace` | `0.15` | 重置后忽略旧消息的秒数 |
+| `task` | `"fold the t-shirt"` | 写入 LeRobot `tasks` 的自然语言任务 |
+| `repo_id` | `"local/dual_arm_folding"` | LeRobot `repo_id`（写入元数据） |
+| `dataset_root` | `""` | 数据集目录；空则 `~/桌面/robot/datasets/<repo_id 名称>` |
+| `robot_type` | `"rm65_dual_arm"` | 写入元数据 |
+| `use_videos` | `true` | true 存 MP4 视频；false 存 PNG 图像序列 |
+| `worker_python` | `""` | 空则自动查找 `.venv-lerobot/bin/python` |
+| `joint_lower_limits` / `joint_upper_limits` | 见 yaml | 臂关节动作归一化用的限位（与 `arm_controller.yaml` 一致） |
+
+数据集目录已存在且含 `meta/info.json` 时会自动 `resume` 继续追加 episode；目录非空但不是 LeRobot 数据集会报错，避免误覆盖。
+
+---
+
+## 7. 话题总览表
 
 | 话题（中文含义） | 类型 | 发布者（中文） | 订阅者（中文） |
 |---|---|---|---|
-| `/vr/left_controller/pose`（左手柄位姿） | `geometry_msgs/PoseStamped` | vr_bridge_node（VR 桥接节点，对方实现） | vr_retarget_node（VR 重定向节点） |
-| `/vr/right_controller/pose`（右手柄位姿） | `geometry_msgs/PoseStamped` | vr_bridge_node（VR 桥接节点，对方实现） | vr_retarget_node（VR 重定向节点） |
-| `/vr/inputs`（VR 输入 JSON） | `std_msgs/String` | vr_bridge_node（VR 桥接节点，对方实现） | vr_retarget_node（VR 重定向节点） |
-| `/vr/status`（VR 追踪状态） | `std_msgs/String` | vr_bridge_node（VR 桥接节点，对方实现） | vr_retarget_node（VR 重定向节点） |
+| `/vr/left_controller/pose`（左手柄位姿） | `geometry_msgs/PoseStamped` | vr_bridge_node（VR 桥接节点，多后端） | vr_retarget_node（VR 重定向节点） |
+| `/vr/right_controller/pose`（右手柄位姿） | `geometry_msgs/PoseStamped` | vr_bridge_node（VR 桥接节点，多后端） | vr_retarget_node（VR 重定向节点） |
+| `/vr/inputs`（VR 输入 JSON） | `std_msgs/String` | vr_bridge_node（VR 桥接节点，多后端） | vr_retarget_node（VR 重定向节点） |
+| `/vr/status`（VR 追踪状态） | `std_msgs/String` | vr_bridge_node（VR 桥接节点，多后端） | vr_retarget_node（VR 重定向节点） |
 | `/right_arm/target_pose`（右臂 TCP 目标位姿） | `geometry_msgs/PoseStamped` | vr_retarget_node（VR 重定向节点） | right_arm_controller（右臂控制器） |
 | `/left_arm/target_pose`（左臂 TCP 目标位姿） | `geometry_msgs/PoseStamped` | vr_retarget_node（VR 重定向节点） | left_arm_controller（左臂控制器） |
 | `/right_arm/joint_trajectory`（右臂关节轨迹） | `trajectory_msgs/JointTrajectory` | right_arm_controller（右臂控制器） | sim_robot_node（仿真桥节点） |
@@ -160,29 +296,29 @@ sim_robot_node（MuJoCo 仿真桥节点）
 | `/left_arm/status`（左臂执行状态） | `std_msgs/String` | left_arm_controller（左臂控制器） | 外部监控/调试 |
 | `/right_gripper/command`（右夹爪开合命令） | `std_msgs/Float32` | vr_retarget_node（VR 重定向节点） | sim_robot_node（仿真桥节点） |
 | `/left_gripper/command`（左夹爪开合命令） | `std_msgs/Float32` | vr_retarget_node（VR 重定向节点） | sim_robot_node（仿真桥节点） |
-| `/joint_states`（机器人关节状态） | `sensor_msgs/JointState` | sim_robot_node（仿真桥节点） | vr_retarget_node（VR 重定向节点）、arm_controller_node（机械臂执行节点） |
-| `/sim/cloth_state`（衣物状态） | `std_msgs/String` | sim_robot_node（仿真桥节点） | 外部监控 / 后续 policy_node（策略推理节点）、data_recorder_node（数据录制节点） |
+| `/joint_states`（机器人关节状态） | `sensor_msgs/JointState` | sim_robot_node（仿真桥节点） | vr_retarget_node（VR 重定向节点）、arm_controller_node（机械臂执行节点）、data_recorder_node（数据录制节点） |
+| `/sim/cloth_state`（衣物状态） | `std_msgs/String` | sim_robot_node（仿真桥节点） | 外部监控 / 后续 policy_node（策略推理节点） |
 | `/sim/status`（仿真状态） | `std_msgs/String` | sim_robot_node（仿真桥节点） | 外部监控 |
 | `/sim/observation`（仿真观测向量） | `std_msgs/Float32MultiArray` | sim_robot_node（仿真桥节点） | 后续 policy_node（策略推理节点）、data_recorder_node（数据录制节点） |
 | `/camera/color/image_raw`（相机彩色图像） | `sensor_msgs/Image` | sim_robot_node（仿真桥节点） | 后续 policy_node（策略推理节点）、data_recorder_node（数据录制节点） |
-| `/sim/reset`（仿真重置） | `std_msgs/String` | 外部/重置脚本 | sim_robot_node（仿真桥节点）、vr_retarget_node（VR 重定向节点） |
-| `/teleop/state`（遥操作状态） | `std_msgs/String` | vr_retarget_node（VR 重定向节点） | 外部监控 / data_recorder_node（数据录制节点） |
+| `/sim/reset`（仿真重置） | `std_msgs/String` | 外部/重置脚本 | sim_robot_node（仿真桥节点）、vr_retarget_node（VR 重定向节点）、data_recorder_node（数据录制节点） |
+| `/teleop/state`（遥操作状态） | `std_msgs/String` | vr_retarget_node（VR 重定向节点） | 外部监控 |
+| `/data_recorder/command`（录制命令） | `std_msgs/String` | 外部脚本/终端 | data_recorder_node（数据录制节点） |
+| `/data_recorder/status`（录制状态 JSON） | `std_msgs/String` | data_recorder_node（数据录制节点） | 外部监控 |
 
 ---
 
-## 6. 外部与后续节点（当前未在本仓库实现）
+## 8. 外部与后续节点
 
 | 节点（中文含义） | 状态 | 订阅（中文） | 发布（中文） | 作用 |
 |---|---|---|---|---|
-| `vr_bridge_node`（VR 桥接节点） | 对方实现，不在本仓库；无硬件时可用本仓库的 `mock_vr_bridge_node`（模拟 VR 桥接节点）代替 | VR 硬件 SDK/OpenXR 数据 | `/vr/left_controller/pose`（左手柄位姿）、`/vr/right_controller/pose`（右手柄位姿）、`/vr/inputs`（VR 输入 JSON）、`/vr/status`（VR 追踪状态） | 采集 VR 手柄位姿和按键并标准化为 ROS 话题 |
 | `policy_node`（策略推理节点） | 规划/未实现 | `/sim/observation`（仿真观测向量）、`/sim/cloth_state`（衣物状态）、`/camera/color/image_raw`（相机图像） | `/right_arm/joint_trajectory`（右臂关节轨迹）/`/left_arm/joint_trajectory`（左臂关节轨迹）或 `/sim/action`（14 维动作，待加） | 加载训练好的策略，闭环输出动作控制仿真/真机 |
-| `data_recorder_node`（数据录制节点） | 规划/未实现 | `/joint_states`（关节状态）、`/sim/cloth_state`（衣物状态）、`/sim/observation`（观测向量）、相机图像、动作话题 | 数据集文件（HDF5 等） | 录制 VR 遥操作示教 episode（回合）用于模仿学习/离线 RL |
 | `data_replay_node`（数据回放节点） | 规划/未实现 | 数据集文件（离线读取） | 动作/重置话题 | 回放已录制 episode 验证数据 |
-| `mock_vr_bridge_node`（模拟 VR 桥接节点） | 已实现（`folding_teleop`） | 终端键盘/标准输入字节 | `/vr/left_controller/pose`（左手柄位姿）、`/vr/right_controller/pose`（右手柄位姿）、`/vr/inputs`（VR 输入 JSON）、`/vr/status`（VR 追踪状态）、`/sim/reset`（仿真重置，按 R 键） | 假扮 `vr_bridge_node` 发布相同话题，方便没有 VR 设备时测试整条控制链；按键：WASD/QE 移右手柄、IJKL/UO 移左手柄、G/H 切换左右 clutch、Z/X 切换左右夹爪、R 重置 |
+| `mock_vr_bridge_node`（模拟 VR 桥接节点） | 已实现（`folding_teleop`，`vr_bridge_node` 的 mock 后端兼容入口） | 终端键盘/标准输入字节 | 与 `vr_bridge_node`（mock 后端）相同：`/vr/left_controller/pose`、`/vr/right_controller/pose`、`/vr/inputs`、`/vr/status`、`/sim/reset`（按 R 键） | 等价于 `vr_bridge_node` + `backend:=mock`，保留旧启动命令；按键：WASD/QE 移右手柄、IJKL/UO 移左手柄、G/H 切换左右 clutch、Z/X 切换左右夹爪、R 重置 |
 
 ---
 
-## 7. 启动与运行顺序（参考）
+## 9. 启动与运行顺序（参考）
 
 ```bash
 source /opt/ros/humble/setup.bash
@@ -197,5 +333,17 @@ ros2 run folding_teleop vr_retarget_node --ros-args \
   --params-file install/folding_teleop/share/folding_teleop/config/vr_retarget.yaml
 # 3. 左右臂执行节点（IK）
 ros2 launch folding_control arm_controllers.launch.py
-# 4. （对方）VR 桥接节点 vr_bridge_node —— 发布 /vr/* 话题
+# 4. VR 桥接节点（按设备选择后端，发布 /vr/* 话题）
+#    无硬件键盘测试：
+ros2 launch folding_teleop vr_bridge.launch.py backend:=mock
+#    真实设备示例：SteamVR 手柄 / Linux 游戏手柄 / 通用 UDP
+ros2 launch folding_teleop vr_bridge.launch.py backend:=openvr
+ros2 launch folding_teleop vr_bridge.launch.py backend:=gamepad
+ros2 launch folding_teleop vr_bridge.launch.py backend:=udp
+#    也可直接用 ros2 run（参数见 vr_bridge.yaml）：
+#    ros2 run folding_teleop vr_bridge_node --ros-args \
+#      --params-file install/folding_teleop/share/folding_teleop/config/vr_bridge.yaml \
+#      -p backend:=openvr
+# 5. 数据录制节点（LeRobot 格式；仿真需开相机）
+ros2 launch folding_teleop data_recorder.launch.py
 ```
