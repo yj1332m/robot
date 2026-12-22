@@ -347,3 +347,15 @@ ros2 launch folding_teleop vr_bridge.launch.py backend:=udp
 # 5. 数据录制节点（LeRobot 格式；仿真需开相机）
 ros2 launch folding_teleop data_recorder.launch.py
 ```
+
+---
+
+## 10. 关于摄像头（后续加头部摄像头需要改动的地方）
+
+目前整个链路里用到的都是仿真里的**俯视相机** `overhead_camera`（发布 `/camera/color/image_raw`），并没有头部摄像头。以后加头部摄像头（不管是加在 `robot.xml` 里还是接真机相机），需要改的地方主要是这几处：
+
+1. **`robot.xml`**：新增 `<camera name="head_camera" ...>`，挂在头部/躯干对应 body 上（如果同时保留俯视相机，就是第二个相机）。
+2. **`folding_sim`（`sim_robot_node.py` + `folding_sim.yaml`）**：现在只支持**单路相机**（`camera_name`、`camera_topic`、`image_width/height`、`camera_fps` 各一份），要同时发俯视+头部两路的话得改成多相机配置；只换镜头的话把 `camera_name`/`camera_topic` 改掉即可。
+3. **`data_recorder_node` / `data_recorder.yaml`**：`camera_topic` 已经可配，但订阅的图像特征名目前写死了 `observation.images.overhead`（节点发给 worker，worker 里建 LeRobot features 也用这个名字）。换/加头部相机时要把它变成可配（比如 `image_key: head` → `observation.images.head`），多相机还要多路缓存和同步；已有数据集的特征名不一致时不能直接 resume，得开新数据集。
+4. **`folding_env.py`**：`render_camera="overhead_camera"` 可配，加新相机时填 `head_camera` 即可（`scene_camera` 只用于 human 窗口）。
+5. **文档/启动脚本**：`README.md`、`NODE.md`、`STARTUP.md` 里的相机话题说明。
