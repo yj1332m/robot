@@ -10,7 +10,7 @@ data_recorder_node:
     task: "fold the t-shirt"     # fallback task (overridden per garment if use_garment_task=true)
     use_garment_task: true       # derive task from /sim/cloth_state garment (tshirt/towel/pants/...)
     repo_id: "local/dual_arm_folding"
-    dataset_root: "datasets/dual_arm_folding_head"  # relative -> <FOLDING_HOME>/...; empty -> datasets/<repo_id name>
+    dataset_root: "datasets/dual_arm_folding_dr"  # relative -> <FOLDING_HOME>/...; empty -> datasets/<repo_id name>
     robot_type: "rm65_dual_arm"
     use_videos: true             # true -> MP4 via PyAV; false -> PNG images
     image_key: "head"            # LeRobot image feature: observation.images.<image_key>

@@ -274,7 +274,7 @@ data_recorder_node（数据录制节点）──► LeRobot 数据集（meta/inf
 | `task` | `"fold the t-shirt"` | 写入 LeRobot `tasks` 的默认/回退任务描述 |
 | `use_garment_task` | `true` | true 时按 `/sim/cloth_state` 的当前衣服自动选择 task（`fold the towel`、`fold the pants` 等），同一数据集可含多个 task |
 | `repo_id` | `"local/dual_arm_folding"` | LeRobot `repo_id`（写入元数据） |
-| `dataset_root` | `"datasets/dual_arm_folding_head"` | 数据集目录（相对路径基于项目根目录；空则 `~/桌面/robot/datasets/<repo_id 名称>`） |
+| `dataset_root` | `"datasets/dual_arm_folding_dr"` | 数据集目录（相对路径基于项目根目录；空则 `~/桌面/robot/datasets/<repo_id 名称>`） |
 | `robot_type` | `"rm65_dual_arm"` | 写入元数据 |
 | `use_videos` | `true` | true 存 MP4 视频；false 存 PNG 图像序列 |
 | `image_key` | `"head"` | LeRobot 图像特征名：`observation.images.<image_key>`（换相机/多相机时改这里） |

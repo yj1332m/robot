@@ -197,7 +197,7 @@ cd ~/桌面/robot/ros2_ws
 source /opt/ros/humble/setup.bash
 source install/setup.bash
 ros2 launch folding_teleop data_recorder.launch.py
-# 可选：指定数据集目录（默认 ~/桌面/robot/datasets/dual_arm_folding_head）
+# 可选：指定数据集目录（默认 ~/桌面/robot/datasets/dual_arm_folding_dr）
 # ros2 launch folding_teleop data_recorder.launch.py dataset_root:=/home/user/data/folding
 ```
 
