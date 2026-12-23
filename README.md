@@ -1,7 +1,7 @@
 # 双机械臂叠衣服 MuJoCo 4 环境
 
 ## 文件
-- `robot.xml`：完整场景（RM65-B-V 双臂 + 桌子 + MuJoCo 4 `flexcomp` 真实布料 T 恤 + 相机 + 关键帧 `home`/`ready`）
+- `robot.xml`：完整场景（RM65-B-V 双臂 + 桌子 + MuJoCo 4 `flexcomp` 真实布料 T 恤 + 相机（默认躯干顶部仿真头部相机 `head_camera`，另保留 `overhead_camera` 俯视相机）+ 关键帧 `home`/`ready`）
 - `meshes/`：机器人/躯干 STL 网格 + `tshirt.obj` 布料网格
 - `folding_env.py`：Gymnasium 环境 `FoldingEnv`（注册为 `FoldingEnv-v0`）
 - `ros2_ws/`：ROS 2（Humble）工作区，`folding_sim` 包提供 `sim_robot_node` 仿真桥
@@ -33,7 +33,7 @@ EOF
 - **奖励**：基于折叠进度（8 个关键点到折叠目标位置的贴合度 × 布料贴桌平坦度）的势能变化 × 10，成功 +10，动作惩罚 1e-3；参数可在构造函数调整。
 - **成功条件**：领口/下摆/左右袖关键点 xy 误差分别在容差内（4.5/3.5/4/4 cm），且所有布料顶点高度在桌面附近（< 1.09 m）。
 - **终止/截断**：成功或数值发散终止；`max_episode_steps=500`（10 s）截断。
-- **渲染**：`render_mode="rgb_array"`（默认 `overhead_camera`）或 `"human"`（`scene_camera` 实时窗口）。
+- **渲染**：`render_mode="rgb_array"`（默认 `head_camera` 仿真头部相机，可传 `render_camera="overhead_camera"` 用俯视相机）或 `"human"`（`scene_camera` 实时窗口）。
 
 > 折叠成功判定与奖励为基线设计，可按训练需求在 `SUCCESS_GROUPS` / 构造参数中修改。
 
@@ -71,7 +71,7 @@ ros2 launch folding_sim sim.launch.py publish_camera:=false
 | 订阅 | `/right_gripper/command`、`/left_gripper/command` | `std_msgs/Float32` | 夹爪开合：0 = 全闭，1 = 全开 |
 | 订阅 | `/sim/reset` | `std_msgs/String` | 重置：空串/`reset`，或 JSON `{"seed":0,"randomize":true}` |
 | 发布 | `/joint_states` | `sensor_msgs/JointState` | 18 个机器人关节（不含布料顶点）位置/速度 |
-| 发布 | `/camera/color/image_raw` | `sensor_msgs/Image` | 俯视 RGB（`rgb8`，默认 640x480，5 Hz） |
+| 发布 | `/camera/color/image_raw` | `sensor_msgs/Image` | 头部仿真相机 `head_camera` RGB（`rgb8`，默认 640x480，5 Hz；可用 `camera_name:=overhead_camera` 切回俯视相机） |
 | 发布 | `/sim/cloth_state` | `std_msgs/String` (JSON) | 折叠进度、成功标志、关键点误差、衣物质心/高度、8 关键点、TCP 位姿 |
 | 发布 | `/sim/status` | `std_msgs/String` (JSON) | 仿真时间、步数、奖励、终止/截断、rtf、接触数、reset 计数等 |
 | 发布 | `/sim/observation` | `std_msgs/Float32MultiArray` | 与 Gym 环境一致的 64 维观测向量 |
@@ -227,7 +227,7 @@ ros2 run folding_teleop data_recorder_node --ros-args \
 | 特征 | 类型/形状 | 来源 |
 |---|---|---|
 | `observation.state` | `float32[64]` | `/sim/observation`（与 `FoldingEnv` 64 维观测一致） |
-| `observation.images.overhead` | video `(480, 640, 3)` | `/camera/color/image_raw` |
+| `observation.images.head`（由 `image_key` 参数决定，默认 `head`） | video `(480, 640, 3)` | `/camera/color/image_raw`（默认 `head_camera` 仿真头部相机） |
 | `action` | `float32[14]` | 12 臂关节目标（按关节限位归一化到 [-1,1]）+ 2 夹爪（`1 - 2*open`），与 `FoldingEnv` 14 维动作空间一致 |
 
 **订阅**：`/sim/observation`、`/camera/color/image_raw`、`/joint_states`、`/right_arm/joint_trajectory`、`/left_arm/joint_trajectory`、`/right_gripper/command`、`/left_gripper/command`、`/sim/reset`、`/data_recorder/command`  
@@ -243,7 +243,7 @@ ros2 run folding_teleop data_recorder_node --ros-args \
 - 交互终端按键：`S` 保存当前 episode、`D` 丢弃、`P` 暂停/继续、`Q` 保存并退出（`Ctrl+C` 也会先保存当前 episode）。
 - 每次保存同时写出视频/parquet；退出时调用 `finalize()` 写元数据统计。数据集目录已有 `meta/info.json` 时会自动 `resume` 追加 episode。
 
-**参数**：`ros2_ws/src/folding_teleop/config/data_recorder.yaml`（`record_rate=10.0`、`min_episode_frames=10`、`save_on_reset`、`recording_enabled`、`task`、`repo_id="local/dual_arm_folding"`、`dataset_root`（默认 `~/桌面/robot/datasets/dual_arm_folding`）、`robot_type`、`use_videos`、`worker_python`、关节限位、话题名等）。
+**参数**：`ros2_ws/src/folding_teleop/config/data_recorder.yaml`（`record_rate=10.0`、`min_episode_frames=10`、`save_on_reset`、`recording_enabled`、`task`、`repo_id="local/dual_arm_folding"`、`dataset_root`（默认 `~/桌面/robot/datasets/dual_arm_folding`）、`robot_type`、`use_videos`、`image_key`（图像特征名，默认 `head` → `observation.images.head`）、`worker_python`、关节限位、话题名等）。
 
 **读取验证示例**
 ```bash

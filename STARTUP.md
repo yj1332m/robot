@@ -39,7 +39,7 @@ ros2 run folding_sim sim_robot_node --ros-args \
   [sim_robot_node]: reset (startup): episode=1 ...
   ```
 - 会弹出 `MuJoCo : dual_arm_folding_env` 窗口（自由相机：左键旋转、右键平移、滚轮缩放）。
-- 不需要窗口就把 `-p show_viewer:=true` 去掉；想看俯视相机可把 `-p publish_camera:=false` 改成 `true`（会略慢）。
+- 不需要窗口就把 `-p show_viewer:=true` 去掉；相机图像默认来自仿真头部相机 `head_camera`（`publish_camera` 默认 true，关掉可加快仿真实时率；想切回俯视相机加 `-p camera_name:=overhead_camera`）。
 
 ---
 
@@ -167,7 +167,7 @@ ros2 topic echo /teleop/state
 ros2 topic echo /sim/observation
 ```
 
-看俯视相机画面（需要终端 1 把 `publish_camera` 设为 `true`）：
+看相机画面（默认仿真头部相机 `head_camera`；需要终端 1 把 `publish_camera` 设为 `true`）：
 
 ```bash
 cd ~/桌面/robot/ros2_ws
@@ -219,7 +219,7 @@ ros2 launch folding_teleop data_recorder.launch.py
   ros2 topic pub --once /data_recorder/command std_msgs/msg/String "{data: resume}"
   ```
 - 查看录制状态：`ros2 topic echo /data_recorder/status`（`buffered_frames`、`total_episodes`、`total_frames`、`dataset_root` 等）。
-- 数据集特征：`observation.state`（64 维，与 `FoldingEnv` 观测一致）、`observation.images.overhead`（俯视相机视频）、`action`（14 维，与 `FoldingEnv` 动作空间一致）。
+- 数据集特征：`observation.state`（64 维，与 `FoldingEnv` 观测一致）、`observation.images.head`（头部仿真相机视频，`image_key` 参数可改）、`action`（14 维，与 `FoldingEnv` 动作空间一致）。
 
 ---
 

@@ -133,7 +133,7 @@ class FoldingEnv(gym.Env):
         max_episode_steps: int = 500,
         obs_mode: str = "state",
         randomize: bool = True,
-        render_camera: str = "overhead_camera",
+        render_camera: str = "head_camera",
         render_size: tuple[int, int] = (480, 640),
         progress_scale: float = 10.0,
         success_bonus: float = 10.0,

@@ -9,7 +9,8 @@ stdin/stdout (binary payloads carry raw RGB camera frames).
 Protocol (node -> worker, one request/response per message):
     {"cmd": "hello"}                         -> {"ok": true, "ready": true}
     {"cmd": "init", "repo_id": ..., "root": ..., "fps": int, "task": ...,
-     "robot_type": ..., "use_videos": bool}  -> info about existing dataset
+     "robot_type": ..., "use_videos": bool, "image_key": "head"}
+                                            -> info about existing dataset
     {"cmd": "frame", "state": [...], "action": [...], "height": h,
      "width": w, "task": ...} + RGB payload -> {"ok": true, "frames": n}
     {"cmd": "save_episode", "min_frames": n} -> {"ok": true, "saved": bool, ...}
@@ -99,6 +100,7 @@ class LerobotWriterWorker:
         self.task: str = "fold the t-shirt"
         self.robot_type: Optional[str] = "rm65_dual_arm"
         self.use_videos: bool = True
+        self.image_key: str = "head"
         self.dataset = None
         self.buffer: list[dict[str, Any]] = []
         self._features_cache: Optional[dict[str, Any]] = None
@@ -139,7 +141,7 @@ class LerobotWriterWorker:
                 "shape": (state_dim,),
                 "names": state_names,
             },
-            "observation.images.overhead": {
+            f"observation.images.{self.image_key}": {
                 "dtype": image_dtype,
                 "shape": (int(h), int(w), 3),
                 "names": ["height", "width", "channels"],
@@ -229,6 +231,11 @@ class LerobotWriterWorker:
             self.task = str(header.get("task", self.task))
             self.robot_type = header.get("robot_type", self.robot_type) or None
             self.use_videos = bool(header.get("use_videos", True))
+            self.image_key = str(header.get("image_key", self.image_key)).strip() or self.image_key
+            if not all(ch.isalnum() or ch in "_-" for ch in self.image_key):
+                raise RuntimeError(
+                    f"image_key must contain only letters/digits/_/-, got {self.image_key!r}"
+                )
             exists = (self.root / "meta" / "info.json").is_file()
             total_episodes = 0
             total_frames = 0
@@ -241,7 +248,7 @@ class LerobotWriterWorker:
                     pass
             print(
                 f"[lerobot_worker] init repo_id={self.repo_id} root={self.root} "
-                f"fps={self.fps} existing={exists}",
+                f"fps={self.fps} image_key={self.image_key} existing={exists}",
                 file=sys.stderr,
                 flush=True,
             )
@@ -305,11 +312,12 @@ class LerobotWriterWorker:
                 return {"ok": True, "saved": False, "reason": "too_short", "frames": n}
             frames = self.buffer
             ds = self._ensure_dataset(frames)
+            image_feature = f"observation.images.{self.image_key}"
             for fr in frames:
                 ds.add_frame(
                     {
                         "observation.state": fr["state"],
-                        "observation.images.overhead": fr["image"],
+                        image_feature: fr["image"],
                         "action": fr["action"],
                         "task": fr["task"],
                     }

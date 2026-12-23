@@ -11,7 +11,7 @@ framed JSON pipe approach as ``sim_robot_node``.
 Subscribed topics
 -----------------
     /sim/observation               std_msgs/Float32MultiArray (64-dim env obs -> observation.state)
-    /camera/color/image_raw        sensor_msgs/Image (rgb8 -> observation.images.overhead)
+    /camera/color/image_raw        sensor_msgs/Image (rgb8 -> observation.images.<image_key>)
     /joint_states                  sensor_msgs/JointState (fallback action + consistency)
     /right_arm/joint_trajectory    trajectory_msgs/JointTrajectory (commanded arm targets -> action)
     /left_arm/joint_trajectory     trajectory_msgs/JointTrajectory
@@ -27,7 +27,7 @@ Published topics
 Dataset features (per frame)
 ----------------------------
     observation.state              float32[64]  = /sim/observation (same layout as FoldingEnv obs)
-    observation.images.overhead    video        = overhead camera RGB (640x480)
+    observation.images.<image_key> video        = camera RGB (640x480), image_key default "head"
     action                         float32[14]  = [right_arm_joint_1..6, left_arm_joint_1..6,
                                                    right_gripper, left_gripper]
         Arm joints are normalised to [-1, 1] using the joint limits (the same mapping
@@ -239,12 +239,13 @@ class DataRecorderNode(Node):
 
         self.get_logger().info(
             "data_recorder_node ready: rate=%.1f Hz, repo_id=%s, root=%s, task=%r, "
-            "paused=%s, save_on_reset=%s, min_frames=%d"
+            "image_key=%s, paused=%s, save_on_reset=%s, min_frames=%d"
             % (
                 self._record_rate,
                 self._repo_id,
                 self._dataset_root,
                 self._task,
+                self._image_key,
                 self._paused,
                 self._save_on_reset,
                 self._min_episode_frames,
@@ -268,6 +269,7 @@ class DataRecorderNode(Node):
             "dataset_root": "",
             "robot_type": "rm65_dual_arm",
             "use_videos": True,
+            "image_key": "head",
             "worker_python": "",
             "worker_script": "",
             "joint_lower_limits": [-3.106, -2.2689, -2.356, -3.106, -2.234, -6.28],
@@ -297,6 +299,11 @@ class DataRecorderNode(Node):
         self._repo_id = str(gp("repo_id").value).strip() or "local/dual_arm_folding"
         self._robot_type = str(gp("robot_type").value).strip()
         self._use_videos = bool(gp("use_videos").value)
+        self._image_key = str(gp("image_key").value).strip() or "head"
+        if not all(ch.isalnum() or ch in "_-" for ch in self._image_key):
+            raise ValueError(
+                f"image_key must contain only letters/digits/_/-, got {self._image_key!r}"
+            )
         self._lower = [float(v) for v in gp("joint_lower_limits").value]
         self._upper = [float(v) for v in gp("joint_upper_limits").value]
         if len(self._lower) != 6 or len(self._upper) != 6:
@@ -379,6 +386,7 @@ class DataRecorderNode(Node):
                 "task": self._task,
                 "robot_type": self._robot_type,
                 "use_videos": self._use_videos,
+                "image_key": self._image_key,
             }
         )
         self._saved_episodes = int(resp.get("total_episodes", 0))
@@ -694,6 +702,7 @@ class DataRecorderNode(Node):
             "task": self._task,
             "record_rate": self._record_rate,
             "use_videos": self._use_videos,
+            "image_key": self._image_key,
             "total_episodes": int(self._saved_episodes),
             "total_frames": int(self._saved_frames),
             "session_episodes": int(self._session_episodes),

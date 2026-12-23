@@ -48,7 +48,7 @@ sim_robot_node（MuJoCo 仿真桥节点）
    ├─ /sim/cloth_state（衣物状态 JSON）
    ├─ /sim/status（仿真状态 JSON）
    ├─ /sim/observation（64 维观测向量） ──────► data_recorder_node（observation.state）
-   └─ /camera/color/image_raw（俯视相机图像） ──► data_recorder_node（observation.images.overhead）
+   └─ /camera/color/image_raw（头部仿真相机图像） ──► data_recorder_node（observation.images.head）
        ▲
        │ 同时订阅臂关节轨迹/夹爪命令（拼 action）、/data_recorder/command、/sim/reset（分段）
        ▼
@@ -222,7 +222,7 @@ data_recorder_node（数据录制节点）──► LeRobot 数据集（meta/inf
 | `/sim/cloth_state`（衣物状态） | `std_msgs/String`（字符串消息，JSON） | 30 Hz | `fold_progress`（折叠进度 0~1）、`success`（是否折好）、`kp_score`（关键点贴合度）、`flat_score`（贴桌平整度）、`group_errors`（各部位关键点误差）、`cloth_centroid`（衣物质心）、`cloth_z_min/max`（布料最低/最高高度）、`keypoints`（8 个关键点坐标）、`tcp_pos`（两臂 TCP 位置）、`tcp_zaxis`（夹爪朝向轴） |
 | `/sim/status`（仿真状态） | `std_msgs/String`（字符串消息，JSON） | 30 Hz | `sim_time`（仿真时间）、`steps`（步数）、`ncon`（接触数）、`reward`（奖励）、`terminated/truncated`（终止/截断）、`success`（成功）、`rtf`（实时倍率）、`reset_count`（重置次数）等 |
 | `/sim/observation`（仿真观测向量） | `std_msgs/Float32MultiArray`（浮点数组消息） | 30 Hz | 与 Gym 环境一致的 64 维观测（12 臂关节角 + 12 臂关节速度 + 2 夹爪开度 + 2 夹爪速度 + 6 TCP 位置 + 6 TCP 朝向轴 + 24 衣物关键点坐标） |
-| `/camera/color/image_raw`（相机彩色图像） | `sensor_msgs/Image`（图像消息） | 5 Hz（可配） | 俯视相机 RGB 图像（`rgb8`，默认 640×480） |
+| `/camera/color/image_raw`（相机彩色图像） | `sensor_msgs/Image`（图像消息） | 5 Hz（可配） | 头部仿真相机 `head_camera` RGB 图像（`rgb8`，默认 640×480）；装在躯干顶部，朝前下方看桌面；可用 `camera_name:=overhead_camera` 切回俯视相机 |
 
 ---
 
@@ -233,7 +233,7 @@ data_recorder_node（数据录制节点）──► LeRobot 数据集（meta/inf
 | 特征 | dtype / 形状 | 来源 |
 |---|---|---|
 | `observation.state` | `float32[64]` | `/sim/observation`（与 `FoldingEnv` 64 维观测完全一致） |
-| `observation.images.overhead` | video (480, 640, 3) | `/camera/color/image_raw`（RGB） |
+| `observation.images.head`（`image_key` 可配，默认 `head`） | video (480, 640, 3) | `/camera/color/image_raw`（默认 `head_camera` 仿真头部相机 RGB） |
 | `action` | `float32[14]` | `[right_arm_joint_1..6, left_arm_joint_1..6, right_gripper, left_gripper]`，关节用关节限位归一化到 [-1, 1]，夹爪 `1 - 2*open`（-1 全开、+1 全闭），与 `FoldingEnv` 动作空间一致 |
 
 **实现文件**：`ros2_ws/src/folding_teleop/folding_teleop/data_recorder_node.py`（ROS 节点，Python 3.10）+ `lerobot_worker.py`（写盘子进程，运行在 `~/桌面/robot/.venv-lerobot` 的 Python 3.12 中，使用官方 `lerobot` 的 `LeRobotDataset`）
@@ -273,6 +273,7 @@ data_recorder_node（数据录制节点）──► LeRobot 数据集（meta/inf
 | `dataset_root` | `""` | 数据集目录；空则 `~/桌面/robot/datasets/<repo_id 名称>` |
 | `robot_type` | `"rm65_dual_arm"` | 写入元数据 |
 | `use_videos` | `true` | true 存 MP4 视频；false 存 PNG 图像序列 |
+| `image_key` | `"head"` | LeRobot 图像特征名：`observation.images.<image_key>`（换相机/多相机时改这里） |
 | `worker_python` | `""` | 空则自动查找 `.venv-lerobot/bin/python` |
 | `joint_lower_limits` / `joint_upper_limits` | 见 yaml | 臂关节动作归一化用的限位（与 `arm_controller.yaml` 一致） |
 
@@ -350,12 +351,14 @@ ros2 launch folding_teleop data_recorder.launch.py
 
 ---
 
-## 10. 关于摄像头（后续加头部摄像头需要改动的地方）
+## 10. 关于摄像头（当前仿真头部相机，及后续接真机摄像头）
 
-目前整个链路里用到的都是仿真里的**俯视相机** `overhead_camera`（发布 `/camera/color/image_raw`），并没有头部摄像头。以后加头部摄像头（不管是加在 `robot.xml` 里还是接真机相机），需要改的地方主要是这几处：
+当前仿真已加入**仿真头部摄像头** `head_camera`（`robot.xml` 里挂在躯干顶部、朝前下方看桌面），并已设为各处的默认相机：
 
-1. **`robot.xml`**：新增 `<camera name="head_camera" ...>`，挂在头部/躯干对应 body 上（如果同时保留俯视相机，就是第二个相机）。
-2. **`folding_sim`（`sim_robot_node.py` + `folding_sim.yaml`）**：现在只支持**单路相机**（`camera_name`、`camera_topic`、`image_width/height`、`camera_fps` 各一份），要同时发俯视+头部两路的话得改成多相机配置；只换镜头的话把 `camera_name`/`camera_topic` 改掉即可。
-3. **`data_recorder_node` / `data_recorder.yaml`**：`camera_topic` 已经可配，但订阅的图像特征名目前写死了 `observation.images.overhead`（节点发给 worker，worker 里建 LeRobot features 也用这个名字）。换/加头部相机时要把它变成可配（比如 `image_key: head` → `observation.images.head`），多相机还要多路缓存和同步；已有数据集的特征名不一致时不能直接 resume，得开新数据集。
-4. **`folding_env.py`**：`render_camera="overhead_camera"` 可配，加新相机时填 `head_camera` 即可（`scene_camera` 只用于 human 窗口）。
-5. **文档/启动脚本**：`README.md`、`NODE.md`、`STARTUP.md` 里的相机话题说明。
+1. **`robot.xml`**：`torso` body 内新增 `head_camera`（含相机支架/外壳视觉 geom）以及 `head_camera_post`/`head_camera_body`；`overhead_camera` 仍保留可选。
+2. **`folding_sim`（`sim_robot_node.py` + `folding_sim.yaml`）**：`camera_name` 默认改为 `"head_camera"`；只支持**单路相机**，要同时发头部+俯视两路仍需改成多相机配置；临时切回俯视可加 `-p camera_name:=overhead_camera`。
+3. **`data_recorder_node` / `data_recorder.yaml`**：`camera_topic` 可配，图像特征名通过 `image_key` 参数控制（默认 `"head"` → `observation.images.head`）。换相机时改 `camera_topic`（和 `image_key`）即可；已有旧数据集特征名不一致时不能直接 resume，需新开数据集目录。多相机采集需再扩展多路缓存/同步。
+4. **`folding_env.py`**：`render_camera` 默认改为 `"head_camera"`（`scene_camera` 只用于 human 窗口）。
+5. **文档/启动脚本**：`README.md`、`NODE.md`、`STARTUP.md` 已同步为头部相机说明。
+
+以后接**真机摄像头**时：在真机驱动/采集节点发布到 `camera_topic`（默认 `/camera/color/image_raw`），把 `data_recorder.yaml` 的 `camera_topic` 和 `image_key` 改成真机相机对应值即可；若真机只装头部相机，无需改代码。

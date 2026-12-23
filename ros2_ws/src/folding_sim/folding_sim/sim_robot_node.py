@@ -196,7 +196,7 @@ class SimRobotNode(Node):
             "auto_reset": False,
             "publish_camera": True,
             "show_viewer": False,
-            "camera_name": "overhead_camera",
+            "camera_name": "head_camera",
             "camera_topic": "/camera/color/image_raw",
             "image_width": 640,
             "image_height": 480,
