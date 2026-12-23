@@ -12,10 +12,20 @@ RGB8 camera frame requested with ``{"cmd": "step", ..., "render": true}``.
 
 Commands
 --------
-    {"cmd": "reset", "seed": int|null, "randomize": bool}
+    {"cmd": "reset", "seed": int|null, "randomize": bool,
+     "garment": str|null, "domain_randomization": bool|null}
     {"cmd": "step", "action": [14 floats], "render": bool}
     {"cmd": "render"}
     {"cmd": "close"}
+
+Reset options
+-------------
+``garment`` may be a garment name (``tshirt``, ``long_sleeve``, ``sweatshirt``,
+``towel``, ``pants``, ``small_tshirt``) or ``"random"``; ``domain_randomization``
+toggles randomized garment appearance/texture, lighting, friction, elasticity, etc.
+The constructor CLI defaults (``--garment``, ``--domain-randomization``) are used when
+a reset omits these keys.  Reset/step ``info`` and ``state()`` report the active
+``garment`` and ``domain`` parameters.
 
 This process is spawned by sim_robot_node; it can also be run manually for testing.
 """
@@ -135,6 +145,8 @@ class Worker:
             max_episode_steps=int(args.max_episode_steps),
             obs_mode=args.obs_mode,
             randomize=not args.no_randomize,
+            garment=args.garment,
+            domain_randomization=bool(args.domain_randomization),
             render_mode="rgb_array" if args.render else None,
             render_camera=args.camera_name,
             render_size=(int(args.camera_height), int(args.camera_width)),
@@ -143,16 +155,21 @@ class Worker:
         self.data = self.env.data
         self.model_path = str(model_path)
         self._viewer = None
-        if args.viewer:
-            self._viewer = mujoco.viewer.launch_passive(self.model, self.data)
-            # Free camera (mouse orbit/pan/zoom works); initial view similar to scene_camera.
-            with self._viewer.lock():
-                self._viewer.cam.type = mujoco.mjtCamera.mjCAMERA_FREE
-                self._viewer.cam.lookat[:] = [0.32, 0.0, 1.08]
-                self._viewer.cam.distance = 2.0
-                self._viewer.cam.azimuth = 159.0
-                self._viewer.cam.elevation = -33.0
+        self._viewer_enabled = bool(args.viewer)
+        if self._viewer_enabled:
+            self._launch_viewer()
         self._build_joint_lists()
+
+    def _launch_viewer(self) -> None:
+        """Open a passive viewer bound to the current model/data."""
+        self._viewer = mujoco.viewer.launch_passive(self.model, self.data)
+        # Free camera (mouse orbit/pan/zoom works); initial view similar to scene_camera.
+        with self._viewer.lock():
+            self._viewer.cam.type = mujoco.mjtCamera.mjCAMERA_FREE
+            self._viewer.cam.lookat[:] = [0.32, 0.0, 1.08]
+            self._viewer.cam.distance = 2.0
+            self._viewer.cam.azimuth = 159.0
+            self._viewer.cam.elevation = -33.0
 
     def _sync_viewer(self) -> None:
         v = self._viewer
@@ -229,6 +246,8 @@ class Worker:
             "tcp_pos": tcp_pos.reshape(-1).tolist(),
             "tcp_zaxis": tcp_z.reshape(-1).tolist(),
             "cloth_keypoints": kp.reshape(-1).tolist(),
+            "garment": _jsonable(getattr(env, "_garment_name", None)),
+            "domain": _jsonable(getattr(env, "_domain_params", None)),
         }
 
     def handle(self, header: dict, payload: bytes):
@@ -241,13 +260,25 @@ class Worker:
             options = {}
             if "randomize" in header and header["randomize"] is not None:
                 options["randomize"] = bool(header["randomize"])
+            if "garment" in header and header["garment"] is not None:
+                options["garment"] = str(header["garment"])
+            if "domain_randomization" in header and header["domain_randomization"] is not None:
+                options["domain_randomization"] = bool(header["domain_randomization"])
             if self._viewer is not None:
                 with self._viewer.lock():
                     obs, info = env.reset(**kwargs, options=options or None)
-                    state = self.state()
             else:
                 obs, info = env.reset(**kwargs, options=options or None)
-                state = self.state()
+            # Domain randomization / garment swaps may replace model and data;
+            # refresh references and rebuild the passive viewer bound to them.
+            if env.model is not self.model:
+                self.model = env.model
+                self.data = env.data
+                self._build_joint_lists()
+                if self._viewer_enabled and self._viewer is not None:
+                    self._close_viewer()
+                    self._launch_viewer()
+            state = self.state()
             self._sync_viewer()
             return {
                 "ok": True,
@@ -332,9 +363,19 @@ def main(argv=None) -> int:
     parser.add_argument("--max-episode-steps", type=int, default=500)
     parser.add_argument("--obs-mode", default="state", choices=["state", "full"])
     parser.add_argument("--no-randomize", action="store_true", help="disable cloth reset randomization")
+    parser.add_argument(
+        "--garment",
+        default="tshirt",
+        help="garment name (tshirt, long_sleeve, sweatshirt, towel, pants, small_tshirt) or 'random'",
+    )
+    parser.add_argument(
+        "--domain-randomization",
+        action="store_true",
+        help="randomize garment appearance/texture, lighting, friction, elasticity, etc.",
+    )
     parser.add_argument("--render", action="store_true", help="enable RGB rendering")
     parser.add_argument("--viewer", action="store_true", help="open a MuJoCo interactive viewer window")
-    parser.add_argument("--camera-name", default="overhead_camera")
+    parser.add_argument("--camera-name", default="head_camera")
     parser.add_argument("--camera-width", type=int, default=640)
     parser.add_argument("--camera-height", type=int, default=480)
     args = parser.parse_args(argv)

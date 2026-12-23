@@ -42,6 +42,9 @@ Episode control
     * ``pause`` / ``resume`` suspend/resume frame capture.
     * In an interactive terminal: S = save, D = discard, P = pause/resume,
       Q = save & quit.  Ctrl+C also saves the pending episode before exiting.
+    * With ``use_garment_task=True`` (default) the LeRobot task string is derived
+      from the active simulated garment in ``/sim/cloth_state`` (e.g.
+      "fold the towel"), falling back to the ``task`` parameter.
 """
 
 from __future__ import annotations
@@ -65,6 +68,16 @@ from rclpy.node import Node
 from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import Float32, Float32MultiArray, String
 from trajectory_msgs.msg import JointTrajectory
+
+
+GARMENT_TASKS = {
+    "tshirt": "fold the t-shirt",
+    "small_tshirt": "fold the small t-shirt",
+    "long_sleeve": "fold the long-sleeve shirt",
+    "sweatshirt": "fold the sweatshirt",
+    "towel": "fold the towel",
+    "pants": "fold the pants",
+}
 
 
 READY_Q = {
@@ -182,6 +195,7 @@ class DataRecorderNode(Node):
         self._arm_targets: dict[str, Optional[list[float]]] = {"right": None, "left": None}
         self._gripper_open = {"right": 1.0, "left": 1.0}
         self._skip_until = 0.0
+        self._current_garment: Optional[str] = None
         self._warned_no_image_encoding = False
 
         # Episode bookkeeping.
@@ -230,6 +244,9 @@ class DataRecorderNode(Node):
             String, self._reset_topic, self._on_sim_reset, 10
         )
         self.create_subscription(
+            String, self._cloth_state_topic, self._on_cloth_state, 10
+        )
+        self.create_subscription(
             String, self._command_topic, self._on_command, 10
         )
         self._pub_status = self.create_publisher(String, self._status_topic, 10)
@@ -262,6 +279,7 @@ class DataRecorderNode(Node):
             "record_rate": 10.0,
             "min_episode_frames": 10,
             "save_on_reset": True,
+            "use_garment_task": True,
             "recording_enabled": True,
             "reset_grace": 0.15,
             "task": "fold the t-shirt",
@@ -275,6 +293,7 @@ class DataRecorderNode(Node):
             "joint_lower_limits": [-3.106, -2.2689, -2.356, -3.106, -2.234, -6.28],
             "joint_upper_limits": [3.106, 2.2689, 2.356, 3.106, 2.234, 6.28],
             "observation_topic": "/sim/observation",
+            "cloth_state_topic": "/sim/cloth_state",
             "joint_states_topic": "/joint_states",
             "camera_topic": "/camera/color/image_raw",
             "right_traj_topic": "/right_arm/joint_trajectory",
@@ -293,6 +312,7 @@ class DataRecorderNode(Node):
         self._record_rate = max(0.5, float(gp("record_rate").value))
         self._min_episode_frames = max(1, int(gp("min_episode_frames").value))
         self._save_on_reset = bool(gp("save_on_reset").value)
+        self._use_garment_task = bool(gp("use_garment_task").value)
         self._recording_enabled_param = bool(gp("recording_enabled").value)
         self._reset_grace = max(0.0, float(gp("reset_grace").value))
         self._task = str(gp("task").value).strip() or "fold the t-shirt"
@@ -312,6 +332,7 @@ class DataRecorderNode(Node):
         self._worker_script_param = str(gp("worker_script").value)
 
         self._observation_topic = str(gp("observation_topic").value)
+        self._cloth_state_topic = str(gp("cloth_state_topic").value)
         self._joint_states_topic = str(gp("joint_states_topic").value)
         self._camera_topic = str(gp("camera_topic").value)
         self._right_traj_topic = str(gp("right_traj_topic").value)
@@ -483,6 +504,21 @@ class DataRecorderNode(Node):
         if values:
             self._last_obs = values
 
+    def _on_cloth_state(self, msg: String) -> None:
+        if self._in_grace():
+            return
+        text = (msg.data or "").strip()
+        if not text:
+            return
+        try:
+            data = json.loads(text)
+        except Exception:
+            return
+        if isinstance(data, dict):
+            garment = data.get("garment")
+            if isinstance(garment, str) and garment.strip():
+                self._current_garment = garment.strip()
+
     def _on_image(self, msg: Image) -> None:
         if self._in_grace():
             return
@@ -546,6 +582,7 @@ class DataRecorderNode(Node):
         # Drop pre-reset caches and wait for fresh post-reset messages.
         self._last_obs = None
         self._last_image = None
+        self._current_garment = None
         self._arm_positions = {"right": None, "left": None}
         self._arm_targets = {"right": None, "left": None}
         self._gripper_open = {"right": 1.0, "left": 1.0}
@@ -648,6 +685,11 @@ class DataRecorderNode(Node):
         self._last_message = f"discarded {n} buffered frames [{reason}]"
         self.get_logger().info(self._last_message)
 
+    def _task_for_frame(self) -> str:
+        if self._use_garment_task and self._current_garment in GARMENT_TASKS:
+            return GARMENT_TASKS[self._current_garment]
+        return self._task
+
     def _build_action(self) -> list[float]:
         action: list[float] = []
         for arm in ("right", "left"):
@@ -680,7 +722,7 @@ class DataRecorderNode(Node):
             "action": action,
             "height": self._image_height,
             "width": self._image_width,
-            "task": self._task,
+            "task": self._task_for_frame(),
         }
         try:
             resp, _ = self._worker_request(header, payload=self._last_image)
@@ -703,6 +745,8 @@ class DataRecorderNode(Node):
             "dataset_root": str(self._dataset_root),
             "repo_id": self._repo_id,
             "task": self._task,
+            "garment": self._current_garment,
+            "frame_task": self._task_for_frame(),
             "record_rate": self._record_rate,
             "use_videos": self._use_videos,
             "image_key": self._image_key,

@@ -39,6 +39,7 @@ ros2 run folding_sim sim_robot_node --ros-args \
   [sim_robot_node]: reset (startup): episode=1 ...
   ```
 - 会弹出 `MuJoCo : dual_arm_folding_env` 窗口（自由相机：左键旋转、右键平移、滚轮缩放）。
+- 默认每次重置会随机换衣服（t恤/长袖/卫衣/毛巾/裤子/小t恤）并随机化颜色纹理、光照、摩擦/刚度等（`garment:=random`、`domain_randomization:=true`）；想固定单一衣服可加 `-p garment:=tshirt -p domain_randomization:=false`。
 - 不需要窗口就把 `-p show_viewer:=true` 去掉；相机图像默认来自仿真头部相机 `head_camera`（`publish_camera` 默认 true，关掉可加快仿真实时率；想切回俯视相机加 `-p camera_name:=overhead_camera`）。
 
 ---
@@ -220,6 +221,7 @@ ros2 launch folding_teleop data_recorder.launch.py
   ```
 - 查看录制状态：`ros2 topic echo /data_recorder/status`（`buffered_frames`、`total_episodes`、`total_frames`、`dataset_root` 等）。
 - 数据集特征：`observation.state`（64 维，与 `FoldingEnv` 观测一致）、`observation.images.head`（头部仿真相机视频，`image_key` 参数可改）、`action`（14 维，与 `FoldingEnv` 动作空间一致）。
+- 录制时仿真默认会随机衣服与域随机化（颜色/纹理/光照/物理参数），所以每条 episode 的图像和任务多样性更丰富；LeRobot 的 `task` 字段会自动跟随当前衣服（如 `fold the towel`、`fold the pants`）。查看当前衣服可用 `ros2 topic echo --once /sim/cloth_state` 看 `garment`/`domain` 字段。
 
 ---
 

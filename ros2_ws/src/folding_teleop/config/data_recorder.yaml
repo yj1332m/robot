@@ -7,7 +7,8 @@ data_recorder_node:
     reset_grace: 0.15            # s to ignore post-reset stale messages
 
     # LeRobot dataset metadata
-    task: "fold the t-shirt"
+    task: "fold the t-shirt"     # fallback task (overridden per garment if use_garment_task=true)
+    use_garment_task: true       # derive task from /sim/cloth_state garment (tshirt/towel/pants/...)
     repo_id: "local/dual_arm_folding"
     dataset_root: "datasets/dual_arm_folding_head"  # relative -> <FOLDING_HOME>/...; empty -> datasets/<repo_id name>
     robot_type: "rm65_dual_arm"
@@ -24,6 +25,7 @@ data_recorder_node:
 
     # Topics
     observation_topic: "/sim/observation"
+    cloth_state_topic: "/sim/cloth_state"
     joint_states_topic: "/joint_states"
     camera_topic: "/camera/color/image_raw"
     right_traj_topic: "/right_arm/joint_trajectory"

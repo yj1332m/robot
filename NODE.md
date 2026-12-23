@@ -202,6 +202,8 @@ data_recorder_node（数据录制节点）──► LeRobot 数据集（meta/inf
 **作用**：拥有 MuJoCo 4 布料折叠仿真（通过子进程 `sim_worker.py` 在 `.venv-mujoco4` 的 Python 3.12 里运行 `FoldingEnv`）。按控制频率推进物理，执行关节轨迹（按时间线性插值）、夹爪开合和重置，发布关节状态、衣物状态、观测向量和相机图像。
 
 **实现文件**：`ros2_ws/src/folding_sim/folding_sim/sim_robot_node.py`（+ `sim_worker.py` + `folding_env.py`）
+
+**多款衣服与域随机化**：`FoldingEnv` 支持 6 套平铺 2D 薄壳衣服（`tshirt`、`long_sleeve`、`sweatshirt`、`towel`、`pants`、`small_tshirt`，网格由 `tools/generate_garments.py` 生成，各自有 8 个关键点/折叠目标/成功组）。仿真参数 `garment`（默认配置为 `random`，每次 reset 随机换衣服）和 `domain_randomization`（默认配置为 `true`，随机化衣服颜色/程序化纹理、光照、头部相机轻微抖动、布料刚度/厚度/阻尼/质量/半径、布料与桌面摩擦、桌面/地面颜色）控制数据多样性；可在 `/sim/reset` JSON 中按 episode 覆盖，例如 `{"garment":"tshirt","domain_randomization":false}` 固定衣服并关闭随机化。`obs_mode="full"` 因衣服顶点数不同只支持固定 `garment`。
 **启动命令**：`ros2 launch folding_sim sim.launch.py` 或 `ros2 run folding_sim sim_robot_node --ros-args --params-file .../folding_sim.yaml`
 
 ### 订阅话题
@@ -212,15 +214,15 @@ data_recorder_node（数据录制节点）──► LeRobot 数据集（meta/inf
 | `/left_arm/joint_trajectory`（左臂关节轨迹） | `trajectory_msgs/JointTrajectory`（关节轨迹消息） | `arm_controller_node`（机械臂执行节点） | 左臂 6 关节位置目标 |
 | `/right_gripper/command`（右夹爪开合命令） | `std_msgs/Float32`（浮点数消息） | `vr_retarget_node`（VR 重定向节点） | 1 = 全开，0 = 全闭（映射到两指滑轨 0~0.034 m） |
 | `/left_gripper/command`（左夹爪开合命令） | `std_msgs/Float32`（浮点数消息） | `vr_retarget_node`（VR 重定向节点） | 同上，左夹爪 |
-| `/sim/reset`（仿真重置） | `std_msgs/String`（字符串消息） | 外部/重置脚本 | 空串/`reset` 或 JSON `{"seed":0,"randomize":true}`，回到 ready（准备）姿态并重新摆放衣服 |
+| `/sim/reset`（仿真重置） | `std_msgs/String`（字符串消息） | 外部/重置脚本 | 空串/`reset` 或 JSON `{"seed":0,"randomize":true,"garment":"random","domain_randomization":true}`，回到 ready（准备）姿态并重新摆放衣服/换衣服/重采样域随机化参数 |
 
 ### 发布话题
 
 | 话题（中文含义） | 消息类型 | 频率 | 说明 |
 |---|---|---|---|
 | `/joint_states`（机器人关节状态） | `sensor_msgs/JointState`（关节状态消息） | 30 Hz | 18 个机器人关节的位置和速度（不含布料顶点） |
-| `/sim/cloth_state`（衣物状态） | `std_msgs/String`（字符串消息，JSON） | 30 Hz | `fold_progress`（折叠进度 0~1）、`success`（是否折好）、`kp_score`（关键点贴合度）、`flat_score`（贴桌平整度）、`group_errors`（各部位关键点误差）、`cloth_centroid`（衣物质心）、`cloth_z_min/max`（布料最低/最高高度）、`keypoints`（8 个关键点坐标）、`tcp_pos`（两臂 TCP 位置）、`tcp_zaxis`（夹爪朝向轴） |
-| `/sim/status`（仿真状态） | `std_msgs/String`（字符串消息，JSON） | 30 Hz | `sim_time`（仿真时间）、`steps`（步数）、`ncon`（接触数）、`reward`（奖励）、`terminated/truncated`（终止/截断）、`success`（成功）、`rtf`（实时倍率）、`reset_count`（重置次数）等 |
+| `/sim/cloth_state`（衣物状态） | `std_msgs/String`（字符串消息，JSON） | 30 Hz | `fold_progress`（折叠进度 0~1）、`success`（是否折好）、`kp_score`（关键点贴合度）、`flat_score`（贴桌平整度）、`group_errors`（各部位关键点误差）、`cloth_centroid`（衣物质心）、`cloth_z_min/max`（布料最低/最高高度）、`keypoints`（8 个关键点坐标）、`tcp_pos`（两臂 TCP 位置）、`tcp_zaxis`（夹爪朝向轴）、`garment`（当前衣服名）、`domain`（本次域随机化参数） |
+| `/sim/status`（仿真状态） | `std_msgs/String`（字符串消息，JSON） | 30 Hz | `sim_time`（仿真时间）、`steps`（步数）、`ncon`（接触数）、`reward`（奖励）、`terminated/truncated`（终止/截断）、`success`（成功）、`rtf`（实时倍率）、`reset_count`（重置次数）、`garment`、`domain` 等 |
 | `/sim/observation`（仿真观测向量） | `std_msgs/Float32MultiArray`（浮点数组消息） | 30 Hz | 与 Gym 环境一致的 64 维观测（12 臂关节角 + 12 臂关节速度 + 2 夹爪开度 + 2 夹爪速度 + 6 TCP 位置 + 6 TCP 朝向轴 + 24 衣物关键点坐标） |
 | `/camera/color/image_raw`（相机彩色图像） | `sensor_msgs/Image`（图像消息） | 5 Hz（可配） | 头部仿真相机 `head_camera` RGB 图像（`rgb8`，默认 640×480）；装在躯干顶部，朝前下方看桌面；可用 `camera_name:=overhead_camera` 切回俯视相机 |
 
@@ -245,6 +247,7 @@ data_recorder_node（数据录制节点）──► LeRobot 数据集（meta/inf
 |---|---|---|---|
 | `/sim/observation`（仿真观测向量） | `std_msgs/Float32MultiArray` | `sim_robot_node` | 作为 `observation.state`（64 维） |
 | `/camera/color/image_raw`（相机图像） | `sensor_msgs/Image` | `sim_robot_node` | RGB 图像；仿真需开启相机（`publish_camera:=true`） |
+| `/sim/cloth_state`（衣物状态 JSON） | `std_msgs/String` | `sim_robot_node` | 读取 `garment` 字段，配合 `use_garment_task` 自动生成每条 episode 的 LeRobot `task` 描述 |
 | `/joint_states`（关节状态） | `sensor_msgs/JointState` | `sim_robot_node` | 无轨迹命令时作为臂目标回退值 |
 | `/right_arm/joint_trajectory`、`/left_arm/joint_trajectory`（关节轨迹） | `trajectory_msgs/JointTrajectory` | `arm_controller_node` | 取位置目标（并归一化）作为 `action` 的 12 个臂关节分量 |
 | `/right_gripper/command`、`/left_gripper/command`（夹爪命令） | `std_msgs/Float32` | `vr_retarget_node` | 1 开 0 闭 → `action` 的夹爪分量 `1 - 2*open` |
@@ -268,7 +271,8 @@ data_recorder_node（数据录制节点）──► LeRobot 数据集（meta/inf
 | `save_on_reset` | `true` | 收到 `/sim/reset` 时自动保存当前 episode |
 | `recording_enabled` | `true` | 启动后是否立即录制 |
 | `reset_grace` | `0.15` | 重置后忽略旧消息的秒数 |
-| `task` | `"fold the t-shirt"` | 写入 LeRobot `tasks` 的自然语言任务 |
+| `task` | `"fold the t-shirt"` | 写入 LeRobot `tasks` 的默认/回退任务描述 |
+| `use_garment_task` | `true` | true 时按 `/sim/cloth_state` 的当前衣服自动选择 task（`fold the towel`、`fold the pants` 等），同一数据集可含多个 task |
 | `repo_id` | `"local/dual_arm_folding"` | LeRobot `repo_id`（写入元数据） |
 | `dataset_root` | `"datasets/dual_arm_folding_head"` | 数据集目录（相对路径基于项目根目录；空则 `~/桌面/robot/datasets/<repo_id 名称>`） |
 | `robot_type` | `"rm65_dual_arm"` | 写入元数据 |

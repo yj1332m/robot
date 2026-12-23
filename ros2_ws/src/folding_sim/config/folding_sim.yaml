@@ -6,6 +6,8 @@ sim_robot_node:
     max_episode_steps: 500
     obs_mode: "state"            # state (64) | full (604)
     randomize: true              # randomize cloth pose on reset
+    garment: "random"             # fixed name or "random" to sample per reset
+    domain_randomization: true    # randomize garment appearance/texture, lighting, friction, elasticity etc.
     reset_seed: 0                # startup reset seed (-1 -> random)
     auto_reset: false            # auto reset when episode terminates/truncates
     publish_camera: true

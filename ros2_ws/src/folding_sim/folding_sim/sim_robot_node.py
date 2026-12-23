@@ -12,15 +12,20 @@ Subscribed topics
     /left_arm/joint_trajectory    trajectory_msgs/JointTrajectory
     /right_gripper/command        std_msgs/Float32   (0 = closed, 1 = open)
     /left_gripper/command         std_msgs/Float32   (0 = closed, 1 = open)
-    /sim/reset                    std_msgs/String    ("", "reset" or JSON {"seed":..,"randomize":..})
+    /sim/reset                    std_msgs/String    ("", "reset" or JSON {"seed":..,"randomize":..,
+                                                    "garment":..,"domain_randomization":..})
 
 Published topics
 ----------------
     /joint_states                 sensor_msgs/JointState  (18 robot joints)
     /camera/color/image_raw       sensor_msgs/Image       (rgb8, optional via publish_camera)
-    /sim/cloth_state              std_msgs/String         (JSON garment state)
-    /sim/status                   std_msgs/String         (JSON simulator/rollout state)
+    /sim/cloth_state              std_msgs/String         (JSON garment state, incl. garment/domain)
+    /sim/status                   std_msgs/String         (JSON simulator/rollout state, incl. garment/domain)
     /sim/observation              std_msgs/Float32MultiArray (the Gym env observation vector)
+
+Parameters ``garment`` (default "tshirt", or "random") and ``domain_randomization``
+(default false) configure the worker's FoldingEnv; both can be overridden per reset
+via the JSON /sim/reset payload.
 """
 
 from __future__ import annotations
@@ -192,6 +197,8 @@ class SimRobotNode(Node):
             "max_episode_steps": 500,
             "obs_mode": "state",
             "randomize": True,
+            "garment": "tshirt",                 # fixed garment or "random"
+            "domain_randomization": False,       # randomized appearance/texture/lighting/friction/elasticity
             "reset_seed": 0,
             "auto_reset": False,
             "publish_camera": True,
@@ -224,6 +231,8 @@ class SimRobotNode(Node):
         self._max_episode_steps = int(gp("max_episode_steps").value)
         self._obs_mode = str(gp("obs_mode").value)
         self._randomize = bool(gp("randomize").value)
+        self._garment = str(gp("garment").value)
+        self._domain_randomization = bool(gp("domain_randomization").value)
         self._reset_seed = int(gp("reset_seed").value)
         self._auto_reset = bool(gp("auto_reset").value)
         self._publish_camera = bool(gp("publish_camera").value)
@@ -297,6 +306,7 @@ class SimRobotNode(Node):
             "--control-rate", str(self._control_rate),
             "--max-episode-steps", str(self._max_episode_steps),
             "--obs-mode", self._obs_mode,
+            "--garment", self._garment,
             "--camera-name", self._camera_name,
             "--camera-width", str(self._image_width),
             "--camera-height", str(self._image_height),
@@ -305,6 +315,8 @@ class SimRobotNode(Node):
             cmd += ["--frame-skip", str(self._frame_skip)]
         if not self._randomize:
             cmd += ["--no-randomize"]
+        if self._domain_randomization:
+            cmd += ["--domain-randomization"]
         if self._publish_camera:
             cmd += ["--render"]
         if self._show_viewer:
@@ -414,8 +426,20 @@ class SimRobotNode(Node):
                 self.get_logger().warning(f"invalid reset payload {text!r}: {exc}")
         seed = opts.get("seed", None)
         randomize = bool(opts.get("randomize", self._randomize))
+        garment = opts.get("garment", None)
+        if garment is not None:
+            garment = str(garment)
+        domain_randomization = opts.get("domain_randomization", None)
+        if domain_randomization is not None:
+            domain_randomization = bool(domain_randomization)
         try:
-            self._do_reset(seed=seed, randomize=randomize, reason="reset topic")
+            self._do_reset(
+                seed=seed,
+                randomize=randomize,
+                reason="reset topic",
+                garment=garment,
+                domain_randomization=domain_randomization,
+            )
         except Exception as exc:
             self.get_logger().error(f"reset failed: {exc}")
 
@@ -431,14 +455,24 @@ class SimRobotNode(Node):
             if name in by_name:
                 self._arm_targets[i] = float(by_name[name])
 
-    def _do_reset(self, seed, randomize: bool, reason: str = "reset") -> None:
+    def _do_reset(
+        self,
+        seed,
+        randomize: bool,
+        reason: str = "reset",
+        garment=None,
+        domain_randomization=None,
+    ) -> None:
+        header = {"cmd": "reset", "seed": seed, "randomize": bool(randomize)}
+        if garment is not None:
+            header["garment"] = str(garment)
+        if domain_randomization is not None:
+            header["domain_randomization"] = bool(domain_randomization)
         with self._worker_lock:
             with self._lock:
                 self._traj = {"right": None, "left": None}
                 self._gripper_open = {"right": 1.0, "left": 1.0}
-            resp, _ = self._worker_call(
-                {"cmd": "reset", "seed": seed, "randomize": bool(randomize)}
-            )
+            resp, _ = self._worker_call(header)
             with self._lock:
                 self._last_state = resp["state"]
                 self._last_info = resp.get("info", {})
@@ -602,6 +636,8 @@ class SimRobotNode(Node):
             "cloth_centroid": info.get("cloth_centroid"),
             "cloth_z_min": info.get("cloth_z_min"),
             "cloth_z_max": info.get("cloth_z_max"),
+            "garment": info.get("garment"),
+            "domain": info.get("domain"),
             "keypoints": state.get("cloth_keypoints"),
             "tcp_pos": state.get("tcp_pos"),
             "tcp_zaxis": state.get("tcp_zaxis"),
@@ -626,6 +662,8 @@ class SimRobotNode(Node):
             "mujoco_version": self._meta.get("mujoco_version"),
             "camera_enabled": self._publish_camera,
             "camera_frames": self._camera_frames,
+            "garment": info.get("garment"),
+            "domain": info.get("domain"),
             "reset_count": self._episode_count,
             "worker_ok": self._worker is not None and self._worker.poll() is None,
             "worker_error": self._last_error,
