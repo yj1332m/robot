@@ -15,11 +15,16 @@ setup(
                 "config/vr_retarget.yaml",
                 "config/vr_bridge.yaml",
                 "config/data_recorder.yaml",
+                "config/policy_node.yaml",
             ],
         ),
         (
             f"share/{package_name}/launch",
-            ["launch/vr_bridge.launch.py", "launch/data_recorder.launch.py"],
+            [
+                "launch/vr_bridge.launch.py",
+                "launch/data_recorder.launch.py",
+                "launch/policy.launch.py",
+            ],
         ),
     ],
     install_requires=["setuptools"],
@@ -38,6 +43,7 @@ setup(
             "vr_retarget_node = folding_teleop.vr_retarget_node:main",
             "mock_vr_bridge_node = folding_teleop.mock_vr_bridge_node:main",
             "data_recorder_node = folding_teleop.data_recorder_node:main",
+            "policy_node = folding_teleop.policy_node:main",
         ],
     },
 )

@@ -7,7 +7,7 @@
 - `tools/generate_garments.py`：生成衣服 2D 网格（OBJ+UV）的脚本
 - `ros2_ws/`：ROS 2（Humble）工作区，`folding_sim` 包提供 `sim_robot_node` 仿真桥
 - `.venv-mujoco4/`：Python 3.12 虚拟环境（`mujoco==4.2.0`, `gymnasium==1.4.0`, `numpy`）
-- `.venv-lerobot/`：Python 3.12 虚拟环境（`lerobot[dataset]`，数据录制节点用它写 LeRobot 数据集；已加入 `.gitignore`）
+- `.venv-lerobot/`：Python 3.12 虚拟环境（`lerobot[dataset,training]`，录制/训练/推理都用它；已加入 `.gitignore`）
 - `datasets/`：录制出的 LeRobot 数据集默认目录（已加入 `.gitignore`）
 
 ## 快速开始
@@ -210,7 +210,7 @@ ros2 run folding_teleop vr_retarget_node --ros-args \
 ```bash
 cd ~/桌面/robot
 uv venv --python 3.12 .venv-lerobot
-uv pip install --python .venv-lerobot/bin/python "lerobot[dataset]"
+uv pip install --python .venv-lerobot/bin/python "lerobot[dataset,training]"
 ```
 > 节点默认自动寻找 `~/桌面/robot/.venv-lerobot/bin/python`；换路径可设环境变量 `FOLDING_LEROBOT_PYTHON` 或参数 `worker_python`。
 
@@ -259,3 +259,59 @@ print(ds[0]["observation.state"].shape, ds[0]["action"].shape, ds[0]["task"])
 EOF
 ```
 
+
+
+---
+
+### 训练（LeRobot CLI，`lerobot-train`）
+
+数据录到 `datasets/dual_arm_folding_dr` 后可以直接用 LeRobot 自带命令行训练（不需要写训练代码）。`.venv-lerobot` 已安装 `lerobot[dataset,training]`（含 accelerate 等训练依赖）。
+
+```bash
+cd ~/桌面/robot
+source .venv-lerobot/bin/activate
+
+lerobot-train \
+  --dataset.repo_id=local/dual_arm_folding \
+  --dataset.root=$HOME/桌面/robot/datasets/dual_arm_folding_dr \
+  --dataset.video_backend=pyav \
+  --policy.type=act \
+  --policy.device=cuda \
+  --policy.push_to_hub=false \
+  --output_dir=$HOME/桌面/robot/outputs/act_folding \
+  --job_name=act_folding \
+  --batch_size=8 \
+  --steps=20000 \
+  --save_freq=5000 \
+  --log_freq=100 \
+  --num_workers=4 \
+  --trackio.enable=false
+```
+- 数据集特征自动识别：`observation.state`(64) + `observation.images.head`(video) + `action`(14)，归一化统计自动用数据集/checkpoint 里的。
+- `--policy.type=act` 或 `diffusion`；8GB 显存 OOM 时把 `--batch_size` 降到 4（可加 `--policy.use_vae=false` 省显存）。
+- 首次运行会联网下载 ResNet18 预训练权重；TorchCodec 的 FFmpeg 警告可忽略（用 `--dataset.video_backend=pyav`）。
+- 训练产物：`outputs/act_folding/checkpoints/<step>/pretrained_model/`，同时会写 `config.json`、`model.safetensors`、`policy_preprocessor.json`、`policy_postprocessor.json`。
+
+### 策略推理节点（`folding_teleop/policy_node`，闭环推理桥）
+
+加载 LeRobot 训练好的 checkpoint 在仿真/真机里闭环执行：`policy_node`（Python 3.10，rclpy）订阅观测/图像，通过管道把每帧发给 `.venv-lerobot` 里的 `lerobot_policy_worker.py`（Python 3.12，torch/LeRobot），worker 用官方 `PreTrainedConfig` / `make_pre_post_processors` / `policy.select_action` 推理并返回 14 维 action；节点反归一化后发布 `/right_arm/joint_trajectory`、`/left_arm/joint_trajectory`、`/right_gripper/command`、`/left_gripper/command`。
+
+**注意**：策略模式下**不要**同时运行 `vr_bridge_node` / `vr_retarget_node` / `arm_controller_node`，它们和策略节点发布相同话题；只运行 `sim_robot_node`（或真机驱动）+ `policy_node` 即可。
+
+```bash
+# 终端 1：仿真（需开相机）
+ros2 run folding_sim sim_robot_node --ros-args \
+  --params-file install/folding_sim/share/folding_sim/config/folding_sim.yaml \
+  -p publish_camera:=true -p camera_fps:=10.0
+
+# 终端 2：策略推理节点（checkpoint 可指向 pretrained_model 目录或训练输出目录）
+ros2 launch folding_teleop policy.launch.py \
+  checkpoint:=outputs/act_folding/checkpoints/last/pretrained_model \
+  device:=cuda control_rate:=10.0
+```
+
+- **订阅**：`/sim/observation`、`/camera/color/image_raw`、`/sim/cloth_state`（取 garment 生成 task）、`/joint_states`（安全限速参考）、`/sim/reset`、`/policy/command`
+- **发布**：左右臂 `joint_trajectory`（单点关节目标，rad）、左右 `gripper/command`（1 开 0 闭）、`/policy/state`（1 Hz JSON：policy 类型/设备、action 数、推理耗时、队列长度、最近 action、错误数等）
+- **命令**：`/policy/command` 支持 `pause` / `resume` / `reset` / `stop`；交互终端按键 `P` 暂停/继续、`R` 重置策略状态、`Q` 退出。每次 `/sim/reset` 会自动清空策略动作队列并等待新观测/图像（`reset_grace`）。
+- **动作换算**：与录制数据集完全一致：`action[0:6]`/`action[6:12]` 用关节限位映射到弧度目标，`action[12]`/`action[13]` 夹爪 `open=(1-a)/2`；每帧关节变化量受 `max_joint_velocity`（默认 1.5 rad/s）限制。
+- **参数**：`ros2_ws/src/folding_teleop/config/policy_node.yaml`（`checkpoint`、`device`、`control_rate=10.0`（应与数据 fps 一致）、`image_key="head"`、`use_garment_task`、`max_joint_velocity`、关节限位、话题名、`worker_python` 等）。

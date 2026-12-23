@@ -69,15 +69,7 @@ from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import Float32, Float32MultiArray, String
 from trajectory_msgs.msg import JointTrajectory
 
-
-GARMENT_TASKS = {
-    "tshirt": "fold the t-shirt",
-    "small_tshirt": "fold the small t-shirt",
-    "long_sleeve": "fold the long-sleeve shirt",
-    "sweatshirt": "fold the sweatshirt",
-    "towel": "fold the towel",
-    "pants": "fold the pants",
-}
+from .garment_tasks import task_for_garment
 
 
 READY_Q = {
@@ -686,8 +678,8 @@ class DataRecorderNode(Node):
         self.get_logger().info(self._last_message)
 
     def _task_for_frame(self) -> str:
-        if self._use_garment_task and self._current_garment in GARMENT_TASKS:
-            return GARMENT_TASKS[self._current_garment]
+        if self._use_garment_task:
+            return task_for_garment(self._current_garment, fallback=self._task)
         return self._task
 
     def _build_action(self) -> list[float]:

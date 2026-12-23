@@ -225,6 +225,31 @@ ros2 launch folding_teleop data_recorder.launch.py
 
 ---
 
+## 策略推理模式（训练好模型后评估，替代终端 2/3/4）
+
+> 策略模式下**只启动终端 1（仿真）+ 本节点**；不要启动 `vr_bridge_node`、`vr_retarget_node`、`arm_controller_node`（它们和策略节点发布相同的关节/夹爪话题，会冲突）。
+
+```bash
+cd ~/桌面/robot/ros2_ws
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+
+# terminal 1 的仿真需要开相机（publish_camera:=true, camera_fps:=10.0 或更高）
+# 启动策略推理节点（checkpoint 可指定 pretrained_model 目录或训练输出目录）：
+ros2 launch folding_teleop policy.launch.py \
+  checkpoint:=outputs/act_folding/checkpoints/last/pretrained_model \
+  device:=cuda control_rate:=10.0
+```
+
+- 正常输出：`[policy_node]: policy_node ready: type=act device=cuda rate=10.0 Hz ...`
+- 节点会订阅 `/sim/observation`、`/camera/color/image_raw`、`/sim/cloth_state`、`/joint_states`、`/sim/reset`，按 10 Hz 发布 `/right_arm/joint_trajectory`、`/left_arm/joint_trajectory`、左右夹爪命令。
+- 观察：`ros2 topic echo /policy/state`（`action_count`、`last_infer_ms`、`queued_actions`、`infer_errors`、`last_action` 等）。
+- 控制：`ros2 topic pub --once /policy/command std_msgs/msg/String "{data: pause}"`（也支持 `resume` / `reset` / `stop`）；或在该终端按键 `P` 暂停/继续、`R` 重置策略状态、`Q` 退出。
+- 每次发布 `/sim/reset`（或按 `R`）会清空策略动作队列并等待新观测/图像（`reset_grace`），开始新 episode。
+- 训练命令见 `README.md` 的“训练（LeRobot CLI）”一节（需要 `.venv-lerobot` 里的 `lerobot[dataset,training]`）。
+
+---
+
 ## 测试顺序建议
 
 1. 依次启动终端 1、2、3、4（终端 4 按设备选 `backend`；无硬件就选 `mock`），等 1~2 秒。
@@ -239,7 +264,7 @@ ros2 launch folding_teleop data_recorder.launch.py
 
 ## 关闭
 
-在每个终端里按 `Ctrl+C`（先关终端 6 让它保存当前 episode，再关终端 4，再关终端 2/3/1）。
+在每个终端里按 `Ctrl+C`（录制时先关终端 6 让它保存当前 episode；策略模式关终端 2 策略节点；再关终端 4、2/3、1）。
 
 如果终端 4 键盘模式异常（比如异常退出后按键无回显），在终端里执行：
 

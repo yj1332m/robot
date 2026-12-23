@@ -1,0 +1,36 @@
+policy_node:
+  ros__parameters:
+    # LeRobot training checkpoint: pretrained_model dir, checkpoint dir or training output dir
+    checkpoint: "outputs/act_folding/checkpoints/last/pretrained_model"
+    device: "auto"               # auto | cuda | cpu
+    control_rate: 10.0           # Hz; should match the dataset fps (action chunk timing)
+    robot_type: "rm65_dual_arm"
+    enabled: true                # start publishing actions immediately
+
+    # Task string for VLA policies (ACT/Diffusion ignore it)
+    task: "fold the t-shirt"     # fallback when use_garment_task is false / unknown garment
+    use_garment_task: true       # derive task from /sim/cloth_state garment
+    image_key: "head"            # LeRobot image feature: observation.images.<image_key>
+    reset_grace: 0.15            # s to wait for fresh obs/image after /sim/reset
+
+    # Safety: limit commanded joint change per control tick (rad/s * dt)
+    max_joint_velocity: 1.5      # rad/s (0 disables); matches arm_controller default
+    joint_lower_limits: [-3.106, -2.2689, -2.356, -3.106, -2.234, -6.28]
+    joint_upper_limits: [3.106, 2.2689, 2.356, 3.106, 2.234, 6.28]
+
+    # LeRobot interpreter / worker script (empty -> auto-detect .venv-lerobot)
+    worker_python: ""
+    worker_script: ""
+
+    # Topics
+    observation_topic: "/sim/observation"
+    camera_topic: "/camera/color/image_raw"
+    cloth_state_topic: "/sim/cloth_state"
+    joint_states_topic: "/joint_states"
+    reset_topic: "/sim/reset"
+    command_topic: "/policy/command"
+    status_topic: "/policy/state"
+    right_traj_topic: "/right_arm/joint_trajectory"
+    left_traj_topic: "/left_arm/joint_trajectory"
+    right_gripper_topic: "/right_gripper/command"
+    left_gripper_topic: "/left_gripper/command"
