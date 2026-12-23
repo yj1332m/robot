@@ -324,7 +324,10 @@ class DataRecorderNode(Node):
 
         root_param = str(gp("dataset_root").value).strip()
         if root_param:
-            self._dataset_root = Path(root_param).expanduser().resolve()
+            root_path = Path(root_param).expanduser()
+            if not root_path.is_absolute():
+                root_path = _find_project_roots()[0] / root_path
+            self._dataset_root = root_path.resolve()
         else:
             name = self._repo_id.split("/")[-1]
             self._dataset_root = (_find_project_roots()[0] / "datasets" / name).resolve()

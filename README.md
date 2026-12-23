@@ -243,13 +243,13 @@ ros2 run folding_teleop data_recorder_node --ros-args \
 - 交互终端按键：`S` 保存当前 episode、`D` 丢弃、`P` 暂停/继续、`Q` 保存并退出（`Ctrl+C` 也会先保存当前 episode）。
 - 每次保存同时写出视频/parquet；退出时调用 `finalize()` 写元数据统计。数据集目录已有 `meta/info.json` 时会自动 `resume` 追加 episode。
 
-**参数**：`ros2_ws/src/folding_teleop/config/data_recorder.yaml`（`record_rate=10.0`、`min_episode_frames=10`、`save_on_reset`、`recording_enabled`、`task`、`repo_id="local/dual_arm_folding"`、`dataset_root`（默认 `~/桌面/robot/datasets/dual_arm_folding`）、`robot_type`、`use_videos`、`image_key`（图像特征名，默认 `head` → `observation.images.head`）、`worker_python`、关节限位、话题名等）。
+**参数**：`ros2_ws/src/folding_teleop/config/data_recorder.yaml`（`record_rate=10.0`、`min_episode_frames=10`、`save_on_reset`、`recording_enabled`、`task`、`repo_id="local/dual_arm_folding"`、`dataset_root`（默认 `~/桌面/robot/datasets/dual_arm_folding_head`）、`robot_type`、`use_videos`、`image_key`（图像特征名，默认 `head` → `observation.images.head`）、`worker_python`、关节限位、话题名等）。
 
 **读取验证示例**
 ```bash
 .venv-lerobot/bin/python - <<'EOF'
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
-ds = LeRobotDataset("local/dual_arm_folding", root="datasets/dual_arm_folding")
+ds = LeRobotDataset("local/dual_arm_folding", root="datasets/dual_arm_folding_head")
 print(ds)
 print(ds[0]["observation.state"].shape, ds[0]["action"].shape, ds[0]["task"])
 EOF

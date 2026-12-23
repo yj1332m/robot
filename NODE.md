@@ -270,7 +270,7 @@ data_recorder_node（数据录制节点）──► LeRobot 数据集（meta/inf
 | `reset_grace` | `0.15` | 重置后忽略旧消息的秒数 |
 | `task` | `"fold the t-shirt"` | 写入 LeRobot `tasks` 的自然语言任务 |
 | `repo_id` | `"local/dual_arm_folding"` | LeRobot `repo_id`（写入元数据） |
-| `dataset_root` | `""` | 数据集目录；空则 `~/桌面/robot/datasets/<repo_id 名称>` |
+| `dataset_root` | `"datasets/dual_arm_folding_head"` | 数据集目录（相对路径基于项目根目录；空则 `~/桌面/robot/datasets/<repo_id 名称>`） |
 | `robot_type` | `"rm65_dual_arm"` | 写入元数据 |
 | `use_videos` | `true` | true 存 MP4 视频；false 存 PNG 图像序列 |
 | `image_key` | `"head"` | LeRobot 图像特征名：`observation.images.<image_key>`（换相机/多相机时改这里） |
