@@ -380,6 +380,8 @@ policy_node（策略推理节点）──► /right_arm/joint_trajectory + /left
 | 节点（中文含义） | 状态 | 订阅（中文） | 发布（中文） | 作用 |
 |---|---|---|---|---|
 | `data_replay_node`（数据回放节点） | 规划/未实现 | 数据集文件（离线读取） | 动作/重置话题 | 回放已录制 episode 验证数据 |
+| `real_robot_node`（真机驱动节点） | 规划/未实现 | `/right_arm/joint_trajectory`、`/left_arm/joint_trajectory`、`/right_gripper/command`、`/left_gripper/command`、重置话题 | `/joint_states`（`right_arm_joint_1..6`、`left_arm_joint_1..6` 等） | 通过 RealMan SDK/通信接口控制真机 RM65-B-V 双臂和夹爪，接口与 `sim_robot_node` 对齐；含安全限位/使能/急停/看门狗 |
+| 真机相机节点（驱动/相机发布） | 规划/未实现 | 真机相机驱动 | `/camera/color/image_raw` | 发布真机头部相机 RGB 图像；也可直接使用相机厂商 ROS 驱动 |
 | `mock_vr_bridge_node`（模拟 VR 桥接节点） | 已实现（`folding_teleop`，`vr_bridge_node` 的 mock 后端兼容入口） | 终端键盘/标准输入字节 | 与 `vr_bridge_node`（mock 后端）相同：`/vr/left_controller/pose`、`/vr/right_controller/pose`、`/vr/inputs`、`/vr/status`、`/sim/reset`（按 R 键） | 等价于 `vr_bridge_node` + `backend:=mock`，保留旧启动命令；按键：WASD/QE 移右手柄、IJKL/UO 移左手柄、G/H 切换左右 clutch、Z/X 切换左右夹爪、R 重置 |
 
 ---
@@ -430,3 +432,23 @@ ros2 launch folding_teleop policy.launch.py \
 5. **文档/启动脚本**：`README.md`、`NODE.md`、`STARTUP.md` 已同步为头部相机说明。
 
 以后接**真机摄像头**时：在真机驱动/采集节点发布到 `camera_topic`（默认 `/camera/color/image_raw`），把 `data_recorder.yaml` 的 `camera_topic` 和 `image_key` 改成真机相机对应值即可；若真机只装头部相机，无需改代码。
+
+
+---
+
+## 12. 真机控制缺失说明（当前尚未实现的部分）
+
+目前仓库里只有 `folding_sim`（仿真）、`folding_control`（IK）和 `folding_teleop`（VR 桥、重定向、数据录制、策略推理）。**链路的末端一直是 `sim_robot_node`**：`arm_controller_node` 和 `policy_node` 只是发布抽象的 `/right_arm/joint_trajectory`、`/left_arm/joint_trajectory`、`/<arm>_gripper/command`，真正消费这些话题、控制机械臂的只有仿真桥，**还没有任何 RealMan RM65-B-V 真机驱动/控制节点**。
+
+要接真机还需要补：
+
+1. **`real_robot_node`（真机驱动节点）**：和 `sim_robot_node` 保持同一套接口，订阅左右臂 `joint_trajectory`、左右夹爪命令、重置；通过 RealMan SDK/通信接口（网口/CAN，看实际方式）控制 RM65-B-V 和夹爪；发布 `/joint_states`（关节名与 `right_arm_joint_1..6`、`left_arm_joint_1..6` 对齐，给 `arm_controller_node`、`vr_retarget_node` 和策略节点用）。可按后端/适配层设计，方便接不同驱动库。
+2. **真机相机节点**（或接已有相机驱动）：发布 `/camera/color/image_raw`，给录制和策略推理用。
+3. **安全部分**：急停、关节限位/速度限制、通信看门狗（命令超时就保持/停止）、上电回零/使能流程；真机首次测试要低速低力矩。
+4. **观测空间对不上（关键差异）**：目前 `FoldingEnv` 的 64 维 `observation.state` 里包含 8 个布料关键点（仿真真值），真机上没有这些；`/sim/reset`、`/sim/observation`、`/sim/cloth_state` 也都是仿真特有话题。若要把策略直接搬到真机：
+   - 真机只能提供相机图像 + 关节/夹爪状态；
+   - 要么真机侧增加一个视觉估计节点补出布料关键点，要么训练时改用“只有相机 + 机器人自身状态”的观测（与真机一致的 schema）另录数据集/重训策略；
+   - 真机数据录制也要用真机版的观测话题，不能直接复用只认 `/sim/observation` 的录制配置（除非做适配）。
+5. **真机数据采集**：VR 遥操作链路本身（`vr_bridge_node` → `vr_retarget_node` → `arm_controller_node` → `real_robot_node`）可以复用，`data_recorder_node` 的真机观测源需要适配。
+
+建议顺序：当前仿真采集 + 训练 + 策略推理闭环已经就绪；接真机时先加 `real_robot_node`（以及相机节点/安全逻辑），再做真机观测适配和少量真机微调。
