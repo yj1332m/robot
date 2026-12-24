@@ -213,6 +213,7 @@ class ArmControllerNode(Node):
         self._last_target_R: Optional[np.ndarray] = None
         self._last_cmd_reached = False
         self._reset_time: Optional[float] = None
+        self._reset_stamp_ns: Optional[int] = None
         self._last_status = ""
         self._last_status_log_time = 0.0
         self._dt = 1.0 / self._control_rate
@@ -299,16 +300,30 @@ class ArmControllerNode(Node):
         self._target_R = _q2m(o.x, o.y, o.z, o.w)
 
     def _on_sim_reset(self, _msg: String) -> None:
-        # The simulator will jump to the ready pose; forget the old command and
-        # wait briefly for fresh /joint_states before solving again so IK stays
-        # on the ready branch.
+        # The simulator jumps to the ready pose only after it finishes its reset
+        # (which can take ~0.2-1 s with randomized garment/model rebuild).  Drop
+        # the old command and ignore /joint_states stamped before this reset;
+        # solve again only once a fresh post-reset joint state arrives so the
+        # IK seed is the real ready pose (avoids getting stuck in a wrong IK
+        # branch after the arm was moved before reset).
         self._q_cmd = None
+        self._q_measured = None
         self._last_target_pos = None
         self._last_target_R = None
         self._last_cmd_reached = False
         self._reset_time = time.monotonic()
+        try:
+            self._reset_stamp_ns = int(self.get_clock().now().nanoseconds)
+        except Exception:
+            self._reset_stamp_ns = None
 
     def _on_joint_states(self, msg: JointState) -> None:
+        if self._reset_stamp_ns is not None:
+            stamp_ns = int(msg.header.stamp.sec) * 1_000_000_000 + int(msg.header.stamp.nanosec)
+            if stamp_ns <= self._reset_stamp_ns:
+                return  # stale state from before the simulator reset
+            self._reset_stamp_ns = None
+            self._reset_time = None
         names = ARM_JOINT_NAMES[self._arm]
         by_name = {n: float(v) for n, v in zip(msg.name, msg.position)}
         if all(n in by_name for n in names):
@@ -358,9 +373,16 @@ class ArmControllerNode(Node):
         if self._target_pos is None or self._target_R is None:
             self._publish_status(stamp, "idle", False, 0.0, 0.0, None)
             return
-        if self._reset_time is not None:
-            if time.monotonic() - self._reset_time < 0.2:
+        if self._reset_stamp_ns is not None:
+            # Wait for the first post-reset /joint_states; fall back after 2 s
+            # in case the simulator publishes no stamped state.
+            if self._reset_time is not None and time.monotonic() - self._reset_time > 2.0:
+                self._reset_stamp_ns = None
+                self._reset_time = None
+            else:
                 return
+        elif self._reset_time is not None:
+            # Fresh post-reset state already received.
             self._reset_time = None
 
         target_unchanged = (

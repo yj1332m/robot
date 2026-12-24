@@ -100,6 +100,8 @@ class LerobotWriterWorker:
         self.task: str = "fold the t-shirt"
         self.robot_type: Optional[str] = "rm65_dual_arm"
         self.use_videos: bool = True
+        self.video_codec: str = "h264"
+        self.video_preset: str = "ultrafast"
         self.image_key: str = "head"
         self.dataset = None
         self.buffer: list[dict[str, Any]] = []
@@ -173,6 +175,24 @@ class LerobotWriterWorker:
                     f"(expected {tuple(ft['shape'])}). Use a new dataset_root or clear the old dataset."
                 )
 
+    def _make_rgb_encoder(self):
+        """Fast CPU video encoding (h264/ultrafast) instead of slow SVT-AV1.
+
+        Falls back to LeRobot's default encoder if h264/ultrafast is unavailable.
+        """
+        try:
+            from lerobot.configs.video import RGBEncoderConfig
+
+            return RGBEncoderConfig(vcodec=self.video_codec, preset=self.video_preset)
+        except Exception as exc:
+            print(
+                f"[lerobot_worker] fast encoder {self.video_codec}/{self.video_preset} "
+                f"unavailable ({exc}); using LeRobot default encoder",
+                file=sys.stderr,
+                flush=True,
+            )
+            return None
+
     def _ensure_dataset(self, frames: list[dict[str, Any]]):
         if self.dataset is not None:
             return self.dataset
@@ -201,6 +221,7 @@ class LerobotWriterWorker:
                         f"(no meta/info.json). Use an empty/new directory or delete it."
                     )
             root.parent.mkdir(parents=True, exist_ok=True)
+            rgb_encoder = self._make_rgb_encoder()
             ds = LeRobotDataset.create(
                 repo_id=self.repo_id,
                 fps=self.fps,
@@ -208,6 +229,7 @@ class LerobotWriterWorker:
                 root=root,
                 robot_type=self.robot_type,
                 use_videos=self.use_videos,
+                rgb_encoder=rgb_encoder,
             )
             print(
                 f"[lerobot_worker] created dataset {self.repo_id} at {root} "

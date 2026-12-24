@@ -245,9 +245,9 @@ ros2 run folding_teleop data_recorder_node --ros-args \
   ros2 topic pub --once /data_recorder/command std_msgs/msg/String "{data: discard}"
   ```
 - 交互终端按键：`S` 保存当前 episode、`D` 丢弃、`P` 暂停/继续、`Q` 保存并退出（`Ctrl+C` 也会先保存当前 episode）。
-- 每次保存同时写出视频/parquet；退出时调用 `finalize()` 写元数据统计。数据集目录已有 `meta/info.json` 时会自动 `resume` 追加 episode。
+- 每次保存同时写出视频/parquet（默认用 h264/ultrafast 编码，比默认 AV1 快很多）；退出时调用 `finalize()` 写元数据统计。数据集目录已有 `meta/info.json` 时会自动 `resume` 追加 episode。
 
-**参数**：`ros2_ws/src/folding_teleop/config/data_recorder.yaml`（`record_rate=10.0`、`min_episode_frames=10`、`save_on_reset`、`recording_enabled`、`task`（回退任务描述）、`use_garment_task`（默认 true，按当前衣服自动生成 task）、`repo_id="local/dual_arm_folding"`、`dataset_root`（默认 `~/桌面/robot/datasets/dual_arm_folding_dr`）、`robot_type`、`use_videos`、`image_key`（图像特征名，默认 `head` → `observation.images.head`）、`worker_python`、关节限位、话题名等）。
+**参数**：`ros2_ws/src/folding_teleop/config/data_recorder.yaml`（`record_rate=10.0`、`min_episode_frames=10`、`max_episode_frames=300`（超过自动保存当前episode，防止忘记按 R 导致几千帧长时间编码卡顿；0 关闭）、`save_on_reset`、`recording_enabled`、`task`（回退任务描述）、`use_garment_task`（默认 true，按当前衣服自动生成 task）、`repo_id="local/dual_arm_folding"`、`dataset_root`（默认 `~/桌面/robot/datasets/dual_arm_folding_dr`）、`robot_type`、`use_videos`、`image_key`（图像特征名，默认 `head` → `observation.images.head`）、`worker_python`、关节限位、话题名等）。
 
 **读取验证示例**
 ```bash

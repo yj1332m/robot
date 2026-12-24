@@ -2,6 +2,7 @@ data_recorder_node:
   ros__parameters:
     record_rate: 10.0            # Hz; should be <= sim camera_fps for fresh images
     min_episode_frames: 10       # shorter episodes are discarded automatically
+    max_episode_frames: 300      # auto-save the buffered episode at this length (0 = unlimited)
     save_on_reset: true          # /sim/reset finalizes the current episode and starts a new one
     recording_enabled: true      # start recording immediately
     reset_grace: 0.15            # s to ignore post-reset stale messages

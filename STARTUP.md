@@ -14,10 +14,10 @@ colcon build --symlink-install
 source install/setup.bash
 ```
 
-可选：让终端长按按键响应更快（降低按键重复延迟）：
+可选：让终端长按按键响应更快（降低按键重复延迟；键盘模拟 VR 时强烈建议执行）：
 
 ```bash
-xset r rate 200 30
+xset r rate 150 50
 ```
 
 ---

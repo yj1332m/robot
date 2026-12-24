@@ -270,6 +270,7 @@ class DataRecorderNode(Node):
         defaults = {
             "record_rate": 10.0,
             "min_episode_frames": 10,
+            "max_episode_frames": 300,
             "save_on_reset": True,
             "use_garment_task": True,
             "recording_enabled": True,
@@ -303,6 +304,7 @@ class DataRecorderNode(Node):
         gp = self.get_parameter
         self._record_rate = max(0.5, float(gp("record_rate").value))
         self._min_episode_frames = max(1, int(gp("min_episode_frames").value))
+        self._max_episode_frames = max(0, int(gp("max_episode_frames").value))
         self._save_on_reset = bool(gp("save_on_reset").value)
         self._use_garment_task = bool(gp("use_garment_task").value)
         self._recording_enabled_param = bool(gp("recording_enabled").value)
@@ -726,6 +728,10 @@ class DataRecorderNode(Node):
                 self.get_logger().error(f"failed to record frame: {exc}")
             return
         self._buffered_frames = int(resp.get("frames", self._buffered_frames + 1))
+        if self._max_episode_frames and self._buffered_frames >= self._max_episode_frames:
+            # Safety cap: don't let a forgotten recording grow into a huge
+            # episode (saving thousands of frames blocks/encodes for minutes).
+            self._save_episode(f"max_episode_frames={self._max_episode_frames}")
 
     def _on_status_timer(self) -> None:
         if self._shutting_down:
@@ -734,6 +740,7 @@ class DataRecorderNode(Node):
             "recording": not self._paused,
             "paused": bool(self._paused),
             "buffered_frames": int(self._buffered_frames),
+            "max_episode_frames": int(self._max_episode_frames),
             "dataset_root": str(self._dataset_root),
             "repo_id": self._repo_id,
             "task": self._task,

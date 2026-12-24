@@ -275,6 +275,7 @@ policy_node（策略推理节点）──► /right_arm/joint_trajectory + /left
 |---|---|---|
 | `record_rate` | `10.0` | 帧率 Hz（LeRobot fps 取整；建议 ≤ 仿真 `camera_fps` 以保证每帧图像新鲜） |
 | `min_episode_frames` | `10` | 短于此帧数的 episode 自动丢弃 |
+| `max_episode_frames` | `300` | 缓冲帧数达到此值自动保存当前 episode（防止长时间忘记按 R 导致超大 episode 编码卡顿；0 = 不限制） |
 | `save_on_reset` | `true` | 收到 `/sim/reset` 时自动保存当前 episode |
 | `recording_enabled` | `true` | 启动后是否立即录制 |
 | `reset_grace` | `0.15` | 重置后忽略旧消息的秒数 |
