@@ -85,7 +85,7 @@ policy_node（策略推理节点）──► /right_arm/joint_trajectory + /left
 
 | 后端名 | 适用设备 | 数据来源方式 | 说明 |
 |---|---|---|---|
-| `mock` | 无硬件测试 | 终端键盘/标准输入 | 默认后端；按键：WASD/QE 移右手柄、IJKL/UO 移左手柄、G/H 切换左右 clutch、Z/X 切换左右夹爪、R 重置仿真（发布 `/sim/reset`） |
+| `mock` | 无硬件测试 | X11 物理按键状态（交互终端）/ 标准输入字节回退 | 默认后端；支持多键同时按住（X11 模式）、松手即停、无连发延迟；按键：WASD/QE 移右手柄、IJKL/UO 移左手柄、G/H 切换左右 clutch、Z/X 切换左右夹爪、R 重置仿真（发布 `/sim/reset`） |
 | `openvr` | HTC Vive、Valve Index 等 SteamVR 手柄；Quest/Pico 通过 SteamVR 串流（ALVR / Virtual Desktop / Steam Link / WiVRn） | OpenVR Python 绑定（需 `pip install openvr` + 运行中的 SteamVR） | 读取左右手 `TrackedDeviceClass_Controller` 的 standing universe 位姿、扳机（axis 0）、握持键（`k_EButton_Grip`）；支持别名 `steamvr`/`vive`/`index` |
 | `gamepad` | Xbox / PlayStation / Switch Pro 等 Linux 游戏手柄 | `/dev/input/js*` 内核 joystick API（纯标准库，无额外依赖） | 左右摇杆控制左右臂水平移动（积分成虚拟手柄位姿，与 mock 同样的 clutch 相对映射），十字键上下控制 z，LT/RT 控制夹爪，LB/RB 作为 clutch；支持别名 `joystick`/`evdev`/`js` |
 | `udp` | 自研 App、Quest/Pico 浏览器 WebXR、手机、其他通用数据源 | UDP JSON 数据报（纯标准库） | 默认监听 `0.0.0.0:8765`；发包格式见下文“UDP 协议”；支持别名 `network` |

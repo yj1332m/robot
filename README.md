@@ -127,7 +127,7 @@ ros2 run folding_teleop vr_bridge_node --ros-args \
 
 参数文件：`ros2_ws/src/folding_teleop/config/vr_bridge.yaml`（包含所有后端参数；`backend` 切换后端，`publish_rate`/`frame_id`/话题名，以及各后端专用 `move_speed`、`openvr_app_type`、`gamepad_*`、`udp_*`）。
 
-`mock` 后端按键（必须在交互终端里运行；旧的 `ros2 run folding_teleop mock_vr_bridge_node` 仍可用，等价于 `backend:=mock`）：
+`mock` 后端按键（旧的 `ros2 run folding_teleop mock_vr_bridge_node` 仍可用，等价于 `backend:=mock`）。在带 DISPLAY 的交互终端里默认通过 X11 读取物理按键状态（可同时按住多个键、松手即停、无键盘连发延迟；`keyboard_source:=stdin` 可强制回退到终端字符输入）：
 
 | 按键 | 作用 |
 |---|---|

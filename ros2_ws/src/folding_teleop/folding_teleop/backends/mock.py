@@ -9,6 +9,14 @@ Same key bindings as the original ``mock_vr_bridge_node``:
     Z = toggle right gripper (closed/open), X = toggle left gripper
     R = publish /sim/reset and release both clutches
     Ctrl+C / Ctrl-D / closed stdin = quit
+
+Keyboard source
+---------------
+On an interactive X11 session the mock backend polls the X11 keymap directly
+(``XQueryKeymap``) instead of reading terminal characters: held keys are true
+press/release states, so multiple keys can be held at once (e.g. W+D diagonal)
+and there is no OS key-repeat delay.  Without X11 / interactive terminal it
+falls back to reading stdin bytes (``keyboard_source: auto| x11| stdin``).
 """
 
 from __future__ import annotations
@@ -42,12 +50,71 @@ LEFT_KEYS = {
 }
 
 
+
+class _X11Keyboard:
+    """Poll which keys are physically held using X11 XQueryKeymap (no extra deps)."""
+
+    CHARS = "wasdqeijkluoghzxr"
+
+    def __init__(self) -> None:
+        import ctypes
+        import ctypes.util
+
+        lib = ctypes.util.find_library("X11") or "libX11.so.6"
+        x11 = ctypes.CDLL(lib)
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x11.XStringToKeysym.restype = ctypes.c_ulong
+        x11.XStringToKeysym.argtypes = [ctypes.c_char_p]
+        x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+        x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        display = x11.XOpenDisplay(None)
+        if not display:
+            raise RuntimeError("XOpenDisplay failed (no X11 display?)")
+        self._x11 = x11
+        self._display = display
+        self._keycodes: dict[str, int] = {}
+        for ch in self.CHARS:
+            keysym = x11.XStringToKeysym(ch.encode())
+            keycode = int(x11.XKeysymToKeycode(display, keysym)) if keysym else 0
+            if keycode:
+                self._keycodes[ch] = keycode
+        if not self._keycodes:
+            x11.XCloseDisplay(display)
+            self._display = None
+            raise RuntimeError("could not map any keyboard keys via X11")
+
+    def pressed(self) -> set[str]:
+        import ctypes
+
+        if self._display is None:
+            return set()
+        buf = (ctypes.c_ubyte * 32)()
+        self._x11.XQueryKeymap(self._display, ctypes.addressof(buf))
+        down: set[str] = set()
+        for ch, kc in self._keycodes.items():
+            if buf[kc >> 3] & (1 << (kc & 7)):
+                down.add(ch)
+        return down
+
+    def close(self) -> None:
+        if self._display is not None:
+            try:
+                self._x11.XCloseDisplay(self._display)
+            except Exception:
+                pass
+            self._display = None
+
+
 class MockBackend(VrBackend):
     name = "mock"
     description = "Keyboard mock backend (no hardware; for testing the teleop chain)"
     PARAMS = {
         "move_speed": (0.12, "m/s while a movement key is held"),
-        "key_hold_time": (0.10, "s each key event keeps moving (covers terminal repeat)"),
+        "key_hold_time": (0.10, "s each key event keeps moving (stdin fallback only)"),
+        "keyboard_source": ("auto", "keyboard input source: auto | x11 | stdin"),
         "vr_to_robot_matrix": (
             [0.0, 0.0, -1.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
             "3x3 row-major VR tracking -> robot world rotation (must match vr_retarget_node)",
@@ -69,33 +136,59 @@ class MockBackend(VrBackend):
         self._gripper_closed = {"right": False, "left": False}
         self._key_active: dict[str, float] = {}
         self._exit_requested = False
-
-        # stdin setup for non-blocking keyboard input.
+        self._x11: Optional[_X11Keyboard] = None
+        self._x11_prev_down: set[str] = set()
         self._fd: Optional[int] = None
         self._old_term = None
         self._is_tty = False
         try:
-            if sys.stdin is not None:
-                self._fd = sys.stdin.fileno()
-                self._is_tty = sys.stdin.isatty()
-                if self._is_tty:
-                    import termios
-                    import tty
+            self._is_tty = bool(sys.stdin is not None and sys.stdin.isatty())
+        except Exception:
+            self._is_tty = False
 
-                    self._old_term = termios.tcgetattr(self._fd)
-                    tty.setcbreak(self._fd)
-        except Exception as exc:
-            self.logger.warning(f"keyboard input unavailable: {exc}")
-            self._fd = None
+        requested_source = str(params.get("keyboard_source", "auto")).strip().lower()
+        if requested_source not in ("auto", "x11", "stdin"):
+            raise ValueError("keyboard_source must be 'auto', 'x11' or 'stdin'")
+        use_x11 = (
+            requested_source == "x11"
+            or (requested_source == "auto" and self._is_tty and bool(os.environ.get("DISPLAY")))
+        )
+        if use_x11 and requested_source != "stdin":
+            try:
+                self._x11 = _X11Keyboard()
+                self._keyboard_source = "x11"
+            except Exception as exc:
+                if requested_source == "x11":
+                    raise RuntimeError(f"X11 keyboard source unavailable: {exc}") from exc
+                self.logger.warning(f"X11 keyboard unavailable ({exc}); falling back to stdin")
+        if self._x11 is None:
+            self._keyboard_source = "stdin"
+            # stdin setup for non-blocking keyboard input.
+            try:
+                if sys.stdin is not None:
+                    self._fd = sys.stdin.fileno()
+                    if self._is_tty:
+                        import termios
+                        import tty
+
+                        self._old_term = termios.tcgetattr(self._fd)
+                        tty.setcbreak(self._fd)
+            except Exception as exc:
+                self.logger.warning(f"keyboard input unavailable: {exc}")
+                self._fd = None
 
         self.logger.info(
-            "mock backend ready (speed=%.2f m/s)\n"
+            "mock backend ready (speed=%.2f m/s, keyboard=%s)\n"
             "  right arm: W/S 前后(+x/-x)  A/D 左右(+y/-y)  Q/E 上下(+z/-z)   G 切换右clutch\n"
             "  left  arm: I/K 前后(+x/-x)  J/L 左右(+y/-y)  U/O 上下(+z/-z)   H 切换左clutch\n"
             "  Z 切换右夹爪(闭/开)   X 切换左夹爪   R 重置仿真   Ctrl+C 退出"
-            % self._move_speed
+            % (self._move_speed, self._keyboard_source)
         )
-        if self._fd is None or not self._is_tty:
+        if self._keyboard_source == "x11":
+            self.logger.info(
+                "X11 keymap polling active: 可直接按住多个键（如 W+D 斜向）、松手即停、无连发延迟"
+            )
+        elif self._fd is None or not self._is_tty:
             self.logger.info(
                 "stdin is not an interactive terminal; key events must be sent on stdin as bytes"
             )
@@ -160,23 +253,44 @@ class MockBackend(VrBackend):
             self.request_reset("reset")
             self.logger.info("published /sim/reset; clutches released")
 
+    def _poll_x11(self) -> tuple[set[str], set[str]]:
+        """Return (keys_being_held, newly_pressed_keys) from X11 keymap."""
+        assert self._x11 is not None
+        down = self._x11.pressed()
+        newly = down - self._x11_prev_down
+        self._x11_prev_down = down
+        for ch in sorted(newly):
+            if ch in RIGHT_KEYS or ch in LEFT_KEYS:
+                continue
+            self._handle_key(ch)
+        return down, newly
+
     # ------------------------------------------------------------------- poll
     def poll(self, now: float, dt: float) -> VrState:
-        self._poll_keys()
+        if self._x11 is not None:
+            down, _newly = self._poll_x11()
+            held_keys = down
+        else:
+            self._poll_keys()
+            held_keys = set()
+            for key, ts in list(self._key_active.items()):
+                if now - ts > self._key_hold_time:
+                    del self._key_active[key]
+                else:
+                    held_keys.add(key)
 
-        # Apply active movement keys (decays key_hold_time after last key event).
-        for key, ts in list(self._key_active.items()):
-            if now - ts > self._key_hold_time:
-                del self._key_active[key]
-                continue
-            if key in RIGHT_KEYS:
-                arm = "right"
-                d_robot = RIGHT_KEYS[key]
-            else:
-                arm = "left"
-                d_robot = LEFT_KEYS[key]
-            d_vr = self._R_map_inv @ (d_robot * self._move_speed * dt)
-            self._vr_pos[arm] = self._vr_pos[arm] + d_vr
+        # Apply held movement keys (multiple keys may be combined, e.g. W+D).
+        for arm, keymap in (("right", RIGHT_KEYS), ("left", LEFT_KEYS)):
+            d_robot = np.zeros(3, dtype=np.float64)
+            for ch, vec in keymap.items():
+                if ch in held_keys:
+                    d_robot += vec
+            norm = float(np.linalg.norm(d_robot))
+            if norm > 1.0:
+                d_robot /= norm
+            if norm > 0.0:
+                d_vr = self._R_map_inv @ (d_robot * self._move_speed * dt)
+                self._vr_pos[arm] = self._vr_pos[arm] + d_vr
 
         state = VrState(tracking=True, connected=True, info={"mock": True})
         for arm in ("left", "right"):
@@ -192,6 +306,9 @@ class MockBackend(VrBackend):
         return state
 
     def close(self) -> None:
+        if self._x11 is not None:
+            self._x11.close()
+            self._x11 = None
         if self._is_tty and self._old_term is not None and self._fd is not None:
             try:
                 import termios

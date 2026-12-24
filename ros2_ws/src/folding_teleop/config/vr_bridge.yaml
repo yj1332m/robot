@@ -17,7 +17,8 @@ vr_bridge_node:
 
     # ---------------- mock backend ----------------
     move_speed: 0.12            # m/s while a movement key is held
-    key_hold_time: 0.10         # s each key event keeps moving
+    key_hold_time: 0.10         # s each key event keeps moving (stdin fallback only)
+    keyboard_source: "auto"     # auto | x11 (multi-key + no repeat delay) | stdin
     # VR tracking -> robot world rotation (must match vr_retarget_node)
     vr_to_robot_matrix: [0.0, 0.0, -1.0,
                          -1.0, 0.0, 0.0,
