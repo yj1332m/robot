@@ -15,6 +15,9 @@ sim_robot_node:
     viewer_camera: "head_camera"  # viewer fixed camera name, or "free" for orbit camera
     camera_name: "head_camera"   # simulated head camera on torso (overhead_camera also available)
     camera_topic: "/camera/color/image_raw"
+    wrist_cameras: true          # also render the two existing wrist cameras
+    left_wrist_camera_topic: "/camera/left_wrist/image_raw"
+    right_wrist_camera_topic: "/camera/right_wrist/image_raw"
     image_width: 640
     image_height: 480
     camera_fps: 5.0

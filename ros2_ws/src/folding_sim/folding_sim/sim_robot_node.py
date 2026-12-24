@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import os
+import array
 import struct
 import subprocess
 import sys
@@ -42,6 +43,7 @@ from typing import Optional
 
 import rclpy
 from rclpy.node import Node
+from rclpy.publisher import Publisher
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.callback_groups import ReentrantCallbackGroup, MutuallyExclusiveCallbackGroup
 
@@ -136,8 +138,16 @@ class SimRobotNode(Node):
         self._pub_status = self.create_publisher(String, self._status_topic, 10)
         self._pub_obs = self.create_publisher(Float32MultiArray, self._observation_topic, 10)
         self._pub_image = None
+        self._camera_pubs: dict[str, Publisher] = {}
         if self._publish_camera:
-            self._pub_image = self.create_publisher(Image, self._camera_topic, 2)
+            topic_by_camera = {
+                self._camera_name: self._camera_topic,
+                "left_wrist_camera": self._left_wrist_camera_topic,
+                "right_wrist_camera": self._right_wrist_camera_topic,
+            }
+            for cam in self._meta.get("cameras", [self._camera_name]):
+                topic = topic_by_camera.get(cam, f"/camera/{cam}/image_raw")
+                self._camera_pubs[cam] = self.create_publisher(Image, topic, 2)
 
         self.create_subscription(
             JointTrajectory, self._right_traj_topic,
@@ -206,6 +216,9 @@ class SimRobotNode(Node):
             "viewer_camera": "head_camera",  # viewer fixed camera name, or "free" for orbit camera
             "camera_name": "head_camera",
             "camera_topic": "/camera/color/image_raw",
+            "wrist_cameras": True,
+            "left_wrist_camera_topic": "/camera/left_wrist/image_raw",
+            "right_wrist_camera_topic": "/camera/right_wrist/image_raw",
             "image_width": 640,
             "image_height": 480,
             "camera_fps": 5.0,
@@ -241,6 +254,9 @@ class SimRobotNode(Node):
         self._viewer_camera = str(gp("viewer_camera").value).strip() or "head_camera"
         self._camera_name = str(gp("camera_name").value)
         self._camera_topic = str(gp("camera_topic").value)
+        self._wrist_cameras = bool(gp("wrist_cameras").value)
+        self._left_wrist_camera_topic = str(gp("left_wrist_camera_topic").value)
+        self._right_wrist_camera_topic = str(gp("right_wrist_camera_topic").value)
         self._image_width = int(gp("image_width").value)
         self._image_height = int(gp("image_height").value)
         self._camera_fps = max(0.1, float(gp("camera_fps").value))
@@ -321,6 +337,8 @@ class SimRobotNode(Node):
             cmd += ["--domain-randomization"]
         if self._publish_camera:
             cmd += ["--render"]
+            if self._wrist_cameras:
+                cmd += ["--wrist-cameras"]
         if self._show_viewer:
             cmd += ["--viewer", "--viewer-camera", self._viewer_camera]
         if self._model_param:
@@ -586,27 +604,42 @@ class SimRobotNode(Node):
             self._stop_worker()
             return
 
-        if "image" in resp and self._pub_image is not None:
-            meta = resp["image"]
-            height = int(meta.get("height", 0))
-            width = int(meta.get("width", 0))
-            expected = height * width * 3
-            if len(payload) >= expected and height > 0 and width > 0:
+        images = resp.get("images")
+        if images is None and "image" in resp:
+            images = [dict(resp["image"], name=self._camera_name)]
+        if images and self._camera_pubs:
+            stamp = self.get_clock().now().to_msg()
+            offset = 0
+            for meta in images:
+                name = str(meta.get("name", self._camera_name))
+                height = int(meta.get("height", 0))
+                width = int(meta.get("width", 0))
+                expected = height * width * 3
+                chunk = payload[offset:offset + expected]
+                offset += expected
+                if len(chunk) < expected or height <= 0 or width <= 0:
+                    self.get_logger().warning(
+                        f"camera frame size mismatch for {name}: got {len(chunk)} vs {expected}"
+                    )
+                    break
+                pub = self._camera_pubs.get(name)
+                if pub is None:
+                    continue
+                # Assigning bytes to Image.data converts element-by-element in rclpy
+                # (~37 ms per 640x480 frame); array.array copies in C (<1 ms).
+                data_arr = array.array("B")
+                data_arr.frombytes(chunk)
                 msg = Image()
-                msg.header.stamp = self.get_clock().now().to_msg()
-                msg.header.frame_id = self._camera_name
+                msg.header.stamp = stamp
+                msg.header.frame_id = name
                 msg.height = height
                 msg.width = width
                 msg.encoding = "rgb8"
                 msg.is_bigendian = 0
                 msg.step = width * 3
-                msg.data = payload[:expected]
-                self._pub_image.publish(msg)
+                msg.data = data_arr
+                pub.publish(msg)
                 self._camera_frames += 1
-            else:
-                self.get_logger().warning(
-                    f"camera frame size mismatch: {len(payload)} vs {expected}"
-                )
 
         if (self._terminated or self._truncated) and self._auto_reset:
             try:
@@ -668,6 +701,7 @@ class SimRobotNode(Node):
             "dt": self._meta.get("dt"),
             "mujoco_version": self._meta.get("mujoco_version"),
             "camera_enabled": self._publish_camera,
+            "cameras": list(self._camera_pubs.keys()),
             "camera_frames": self._camera_frames,
             "garment": info.get("garment"),
             "domain": info.get("domain"),

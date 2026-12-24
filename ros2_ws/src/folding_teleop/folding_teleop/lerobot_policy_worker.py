@@ -13,8 +13,10 @@ Framed JSON protocol on stdin/stdout (same framing as ``sim_worker.py`` and
 
     {"cmd": "load", "checkpoint": path, "device": "auto"|"cuda"|"cpu",
      "robot_type": "rm65_dual_arm", "trust_remote_code": false}
-    {"cmd": "infer", "state": [64 floats], "image_key": "observation.images.head",
-     "height": h, "width": w, "task": "...", "robot_type": "..."} + RGB payload
+    {"cmd": "infer", "state": [64 floats], "task": "...", "robot_type": "...",
+     "images": [{"key": "observation.images.head", "height": h, "width": w}, ...]}
+        + concatenated RGB payload
+    (Legacy single-image requests with "image_key"/"height"/"width" are also accepted.)
     {"cmd": "reset"}   -> clear policy action queue + processor state
     {"cmd": "status"}
     {"cmd": "close"}   -> exit
@@ -345,30 +347,57 @@ class PolicyWorker:
                 )
             if self.state_shape and len(self.state_shape) > 1:
                 state = state.reshape(self.state_shape)
-        image_key = str(header.get("image_key", ""))
-        h = int(header.get("height", 0))
-        w = int(header.get("width", 0))
+        if "images" in header:
+            metas = list(header.get("images") or [])
+        else:
+            legacy_key = str(header.get("image_key", ""))
+            metas = (
+                [
+                    {
+                        "key": legacy_key,
+                        "height": header.get("height", 0),
+                        "width": header.get("width", 0),
+                    }
+                ]
+                if legacy_key
+                else []
+            )
         obs: dict[str, Any] = {}
         if self.state_key is not None:
             obs[self.state_key] = state
-        if image_key:
-            if self.image_features and image_key not in self.image_features:
+        offset = 0
+        seen: set[str] = set()
+        for meta in metas:
+            key = str(meta.get("key", "")).strip()
+            if not key:
+                raise RuntimeError("infer image entry is missing 'key'")
+            if key in seen:
+                raise RuntimeError(f"duplicate image feature {key!r} in infer request")
+            seen.add(key)
+            h = int(meta.get("height", 0))
+            w = int(meta.get("width", 0))
+            expected = h * w * 3
+            if h <= 0 or w <= 0:
+                raise RuntimeError(f"invalid image shape for {key!r}: {h}x{w}")
+            chunk = payload[offset:offset + expected]
+            offset += expected
+            if len(chunk) != expected:
                 raise RuntimeError(
-                    f"image feature {image_key!r} not expected by checkpoint; "
-                    f"expected {sorted(self.image_features)}"
+                    f"invalid RGB image payload for {key!r}: got {len(chunk)} bytes, "
+                    f"expected {expected} ({h}x{w}x3)"
                 )
-            if h <= 0 or w <= 0 or len(payload) != h * w * 3:
-                raise RuntimeError(
-                    f"invalid RGB image payload: {len(payload)} bytes for {h}x{w}x3"
-                )
-            img = np.frombuffer(payload, dtype=np.uint8).reshape(h, w, 3).copy()
-            obs[image_key] = img
-        missing_images = [
-            k for k in self.image_features if k not in obs
-        ]
+            if key in self.image_features:
+                obs[key] = np.frombuffer(chunk, dtype=np.uint8).reshape(h, w, 3).copy()
+            # Extra images not used by this checkpoint are ignored (their bytes are skipped).
+        if offset != len(payload):
+            raise RuntimeError(
+                f"trailing bytes in infer payload: consumed {offset} of {len(payload)}"
+            )
+        missing_images = [k for k in self.image_features if k not in obs]
         if missing_images:
             raise RuntimeError(
-                f"checkpoint requires image feature(s) {missing_images} but got image_key={image_key!r}"
+                f"checkpoint requires image feature(s) {missing_images} but request "
+                f"provided {sorted(seen)}"
             )
         missing_other = [k for k in self.other_features if k not in obs]
         if missing_other:

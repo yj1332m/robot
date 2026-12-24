@@ -11,8 +11,10 @@ Protocol (node -> worker, one request/response per message):
     {"cmd": "init", "repo_id": ..., "root": ..., "fps": int, "task": ...,
      "robot_type": ..., "use_videos": bool, "image_key": "head"}
                                             -> info about existing dataset
-    {"cmd": "frame", "state": [...], "action": [...], "height": h,
-     "width": w, "task": ...} + RGB payload -> {"ok": true, "frames": n}
+    {"cmd": "frame", "state": [...], "action": [...], "task": ...,
+     "images": [{"key": "head", "height": h, "width": w}, ...]}
+        + concatenated RGB payload -> {"ok": true, "frames": n}
+    (Legacy single-image frames with "height"/"width" fields are also accepted.)
     {"cmd": "save_episode", "min_frames": n} -> {"ok": true, "saved": bool, ...}
     {"cmd": "discard_episode"}              -> {"ok": true, "discarded": n}
     {"cmd": "close"}                        -> finalizes dataset; exits
@@ -123,9 +125,14 @@ class LerobotWriterWorker:
         first = frames[0]
         state_dim = int(first["state"].shape[0])
         action_dim = int(first["action"].shape[0])
-        h, w, c = first["image"].shape
-        if c != 3:
-            raise RuntimeError(f"expected RGB camera frames (H,W,3), got shape {(h, w, c)}")
+        images = first["images"]
+        if not images:
+            raise RuntimeError("frame has no camera images")
+        for key, img in images.items():
+            if img.ndim != 3 or img.shape[2] != 3:
+                raise RuntimeError(
+                    f"expected RGB camera frames (H,W,3) for {key!r}, got shape {img.shape}"
+                )
         state_names = (
             list(STATE_NAMES)
             if state_dim == len(STATE_NAMES)
@@ -137,26 +144,37 @@ class LerobotWriterWorker:
             else [f"action_{i}" for i in range(action_dim)]
         )
         image_dtype = "video" if self.use_videos else "image"
-        return {
+        features: dict[str, Any] = {
             "observation.state": {
                 "dtype": "float32",
                 "shape": (state_dim,),
                 "names": state_names,
             },
-            f"observation.images.{self.image_key}": {
+        }
+        for key, img in images.items():
+            h, w, _c = img.shape
+            features[f"observation.images.{key}"] = {
                 "dtype": image_dtype,
                 "shape": (int(h), int(w), 3),
                 "names": ["height", "width", "channels"],
                 "info": {"is_depth_map": False},
-            },
-            "action": {
-                "dtype": "float32",
-                "shape": (action_dim,),
-                "names": action_names,
-            },
+            }
+        features["action"] = {
+            "dtype": "float32",
+            "shape": (action_dim,),
+            "names": action_names,
         }
+        return features
 
     def _validate_existing_features(self, existing: dict[str, Any], expected: dict[str, Any]) -> None:
+        existing_images = sorted(k for k in existing if k.startswith("observation.images."))
+        expected_images = sorted(k for k in expected if k.startswith("observation.images."))
+        if existing_images != expected_images:
+            raise RuntimeError(
+                f"existing dataset camera features {existing_images} do not match "
+                f"configured cameras {expected_images}; use a new dataset_root "
+                f"(old single-camera datasets cannot be resumed with wrist cameras)."
+            )
         for key, ft in expected.items():
             if key not in existing:
                 raise RuntimeError(
@@ -287,19 +305,52 @@ class LerobotWriterWorker:
         if cmd == "frame":
             state = np.asarray(header.get("state", []), dtype=np.float32).reshape(-1)
             action = np.asarray(header.get("action", []), dtype=np.float32).reshape(-1)
-            h = int(header.get("height", 0))
-            w = int(header.get("width", 0))
-            expected = h * w * 3
-            if h <= 0 or w <= 0 or len(payload) != expected:
+            if "images" in header:
+                metas = list(header.get("images") or [])
+            else:
+                metas = [
+                    {
+                        "key": self.image_key,
+                        "height": header.get("height", 0),
+                        "width": header.get("width", 0),
+                    }
+                ]
+            if not metas:
+                raise RuntimeError("frame has no images metadata")
+            images: dict[str, np.ndarray] = {}
+            offset = 0
+            for meta in metas:
+                key = str(meta.get("key", "")).strip()
+                if not key:
+                    raise RuntimeError("frame image entry is missing 'key'")
+                if not all(ch.isalnum() or ch in "_-" for ch in key):
+                    raise RuntimeError(
+                        f"image key must contain only letters/digits/_/-, got {key!r}"
+                    )
+                if key in images:
+                    raise RuntimeError(f"duplicate image key {key!r} in frame")
+                h = int(meta.get("height", 0))
+                w = int(meta.get("width", 0))
+                expected = h * w * 3
+                if h <= 0 or w <= 0:
+                    raise RuntimeError(f"invalid image shape for {key!r}: {h}x{w}")
+                chunk = payload[offset:offset + expected]
+                offset += expected
+                if len(chunk) != expected:
+                    raise RuntimeError(
+                        f"invalid frame image payload for {key!r}: got {len(chunk)} bytes, "
+                        f"expected {expected} ({h}x{w}x3)"
+                    )
+                arr = np.frombuffer(chunk, dtype=np.uint8).reshape(h, w, 3)
+                images[key] = arr.copy()  # own the buffer so payload bytes can be released
+            if offset != len(payload):
                 raise RuntimeError(
-                    f"invalid frame image payload: {len(payload)} bytes, expected {expected} ({h}x{w}x3)"
+                    f"trailing bytes in frame payload: consumed {offset} of {len(payload)}"
                 )
             if state.size == 0 or action.size == 0:
                 raise RuntimeError("frame is missing state or action")
             if not (np.all(np.isfinite(state)) and np.all(np.isfinite(action))):
                 raise RuntimeError("frame contains non-finite state or action values")
-            img = np.frombuffer(payload, dtype=np.uint8).reshape(h, w, 3)
-            img = img.copy()  # own the buffer so payload bytes can be released
             first = self.buffer[0] if self.buffer else None
             if first is not None:
                 if first["state"].shape != state.shape:
@@ -310,15 +361,22 @@ class LerobotWriterWorker:
                     raise RuntimeError(
                         f"action shape changed within episode: {first['action'].shape} -> {action.shape}"
                     )
-                if first["image"].shape != img.shape:
+                if list(first["images"].keys()) != list(images.keys()):
                     raise RuntimeError(
-                        f"image shape changed within episode: {first['image'].shape} -> {img.shape}"
+                        f"camera keys changed within episode: "
+                        f"{list(first['images'].keys())} -> {list(images.keys())}"
                     )
+                for key, img in images.items():
+                    if first["images"][key].shape != img.shape:
+                        raise RuntimeError(
+                            f"image shape changed within episode for {key!r}: "
+                            f"{first['images'][key].shape} -> {img.shape}"
+                        )
             self.buffer.append(
                 {
                     "state": state,
                     "action": action,
-                    "image": img,
+                    "images": images,
                     "task": str(header.get("task") or self.task),
                 }
             )
@@ -334,16 +392,15 @@ class LerobotWriterWorker:
                 return {"ok": True, "saved": False, "reason": "too_short", "frames": n}
             frames = self.buffer
             ds = self._ensure_dataset(frames)
-            image_feature = f"observation.images.{self.image_key}"
             for fr in frames:
-                ds.add_frame(
-                    {
-                        "observation.state": fr["state"],
-                        image_feature: fr["image"],
-                        "action": fr["action"],
-                        "task": fr["task"],
-                    }
-                )
+                frame_data: dict[str, Any] = {
+                    "observation.state": fr["state"],
+                    "action": fr["action"],
+                    "task": fr["task"],
+                }
+                for key, img in fr["images"].items():
+                    frame_data[f"observation.images.{key}"] = img
+                ds.add_frame(frame_data)
             ds.save_episode()
             episode_index = int(ds.meta.total_episodes) - 1
             total_episodes = int(ds.meta.total_episodes)

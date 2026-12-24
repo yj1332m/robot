@@ -49,7 +49,9 @@ sim_robot_node（MuJoCo 仿真桥节点）
    ├─ /sim/cloth_state（衣物状态 JSON）
    ├─ /sim/status（仿真状态 JSON）
    ├─ /sim/observation（64 维观测向量） ──────► data_recorder_node（observation.state）
-   └─ /camera/color/image_raw（头部仿真相机图像） ──► data_recorder_node（observation.images.head）
+   ├─ /camera/color/image_raw（头部仿真相机图像） ──► data_recorder_node（observation.images.head）、policy_node
+   ├─ /camera/left_wrist/image_raw（左腕相机图像） ──► data_recorder_node（observation.images.left_wrist）、policy_node
+   └─ /camera/right_wrist/image_raw（右腕相机图像） ──► data_recorder_node（observation.images.right_wrist）、policy_node
        ▲
        │ 同时订阅臂关节轨迹/夹爪命令（拼 action）、/data_recorder/command、/sim/reset（分段）
        ▼
@@ -231,7 +233,8 @@ policy_node（策略推理节点）──► /right_arm/joint_trajectory + /left
 | `/sim/cloth_state`（衣物状态） | `std_msgs/String`（字符串消息，JSON） | 30 Hz | `fold_progress`（折叠进度 0~1）、`success`（是否折好）、`kp_score`（关键点贴合度）、`flat_score`（贴桌平整度）、`group_errors`（各部位关键点误差）、`cloth_centroid`（衣物质心）、`cloth_z_min/max`（布料最低/最高高度）、`keypoints`（8 个关键点坐标）、`tcp_pos`（两臂 TCP 位置）、`tcp_zaxis`（夹爪朝向轴）、`garment`（当前衣服名）、`domain`（本次域随机化参数） |
 | `/sim/status`（仿真状态） | `std_msgs/String`（字符串消息，JSON） | 30 Hz | `sim_time`（仿真时间）、`steps`（步数）、`ncon`（接触数）、`reward`（奖励）、`terminated/truncated`（终止/截断）、`success`（成功）、`rtf`（实时倍率）、`reset_count`（重置次数）、`garment`、`domain` 等 |
 | `/sim/observation`（仿真观测向量） | `std_msgs/Float32MultiArray`（浮点数组消息） | 30 Hz | 与 Gym 环境一致的 64 维观测（12 臂关节角 + 12 臂关节速度 + 2 夹爪开度 + 2 夹爪速度 + 6 TCP 位置 + 6 TCP 朝向轴 + 24 衣物关键点坐标） |
-| `/camera/color/image_raw`（相机彩色图像） | `sensor_msgs/Image`（图像消息） | 5 Hz（可配） | 头部仿真相机 `head_camera` RGB 图像（`rgb8`，默认 640×480）；装在躯干顶部，朝前下方看桌面；可用 `camera_name:=overhead_camera` 切回俯视相机 |
+| `/camera/color/image_raw`（相机彩色图像） | `sensor_msgs/Image`（图像消息） | 5 Hz（可配，录制建议设 10） | 头部仿真相机 `head_camera` RGB 图像（`rgb8`，默认 640×480）；装在躯干顶部，朝前下方看桌面；可用 `camera_name:=overhead_camera` 切回俯视相机 |
+| `/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`（左右腕部相机图像） | `sensor_msgs/Image`（图像消息） | 同相机帧率 | 挂在模型原有 `left_camera_link`/`right_camera_link` 上的 `left_wrist_camera`/`right_wrist_camera`，`rgb8` 同分辨率；`wrist_cameras:=false` 可关闭；帧 `frame_id` 为相机名 |
 
 ---
 
@@ -243,6 +246,7 @@ policy_node（策略推理节点）──► /right_arm/joint_trajectory + /left
 |---|---|---|
 | `observation.state` | `float32[64]` | `/sim/observation`（与 `FoldingEnv` 64 维观测完全一致） |
 | `observation.images.head`（`image_key` 可配，默认 `head`） | video (480, 640, 3) | `/camera/color/image_raw`（默认 `head_camera` 仿真头部相机 RGB） |
+| `observation.images.left_wrist`、`observation.images.right_wrist`（`wrist_cameras=true` 时默认） | video (480, 640, 3) | `/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`（左右腕部相机 RGB） |
 | `action` | `float32[14]` | `[right_arm_joint_1..6, left_arm_joint_1..6, right_gripper, left_gripper]`，关节用关节限位归一化到 [-1, 1]，夹爪 `1 - 2*open`（-1 全开、+1 全闭），与 `FoldingEnv` 动作空间一致 |
 
 **实现文件**：`ros2_ws/src/folding_teleop/folding_teleop/data_recorder_node.py`（ROS 节点，Python 3.10）+ `lerobot_worker.py`（写盘子进程，运行在 `~/桌面/robot/.venv-lerobot` 的 Python 3.12 中，使用官方 `lerobot` 的 `LeRobotDataset`）
@@ -253,7 +257,8 @@ policy_node（策略推理节点）──► /right_arm/joint_trajectory + /left
 | 话题（中文含义） | 消息类型 | 来自 | 说明 |
 |---|---|---|---|
 | `/sim/observation`（仿真观测向量） | `std_msgs/Float32MultiArray` | `sim_robot_node` | 作为 `observation.state`（64 维） |
-| `/camera/color/image_raw`（相机图像） | `sensor_msgs/Image` | `sim_robot_node` | RGB 图像；仿真需开启相机（`publish_camera:=true`） |
+| `/camera/color/image_raw`（相机图像） | `sensor_msgs/Image` | `sim_robot_node` | 头部 RGB 图像；仿真需开启相机（`publish_camera:=true`） |
+| `/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`（腕部相机图像） | `sensor_msgs/Image` | `sim_robot_node` | 左右腕部 RGB 图像（`wrist_cameras:=true`，默认开启）；录制/推理要求所有启用的相机都收到帧后才写一帧 |
 | `/sim/cloth_state`（衣物状态 JSON） | `std_msgs/String` | `sim_robot_node` | 读取 `garment` 字段，配合 `use_garment_task` 自动生成每条 episode 的 LeRobot `task` 描述 |
 | `/joint_states`（关节状态） | `sensor_msgs/JointState` | `sim_robot_node` | 无轨迹命令时作为臂目标回退值 |
 | `/right_arm/joint_trajectory`、`/left_arm/joint_trajectory`（关节轨迹） | `trajectory_msgs/JointTrajectory` | `arm_controller_node` | 取位置目标（并归一化）作为 `action` 的 12 个臂关节分量 |
@@ -282,10 +287,12 @@ policy_node（策略推理节点）──► /right_arm/joint_trajectory + /left
 | `task` | `"fold the t-shirt"` | 写入 LeRobot `tasks` 的默认/回退任务描述 |
 | `use_garment_task` | `true` | true 时按 `/sim/cloth_state` 的当前衣服自动选择 task（`fold the towel`、`fold the pants` 等），同一数据集可含多个 task |
 | `repo_id` | `"local/dual_arm_folding"` | LeRobot `repo_id`（写入元数据） |
-| `dataset_root` | `"datasets/dual_arm_folding_dr"` | 数据集目录（相对路径基于项目根目录；空则 `~/桌面/robot/datasets/<repo_id 名称>`） |
+| `dataset_root` | `"datasets/dual_arm_folding_3cam"` | 数据集目录（相对路径基于项目根目录；空则 `~/桌面/robot/datasets/<repo_id 名称>`）；旧单相机数据集不能直接 resume 到三相机 schema |
 | `robot_type` | `"rm65_dual_arm"` | 写入元数据 |
 | `use_videos` | `true` | true 存 MP4 视频；false 存 PNG 图像序列 |
-| `image_key` | `"head"` | LeRobot 图像特征名：`observation.images.<image_key>`（换相机/多相机时改这里） |
+| `image_key` | `"head"` | 头部 LeRobot 图像特征名：`observation.images.<image_key>` |
+| `wrist_cameras` | `true` | 同时录制左右腕部相机（两个额外视频特征） |
+| `left_wrist_image_key` / `right_wrist_image_key` | `"left_wrist"` / `"right_wrist"` | 腕部图像特征名：`observation.images.<key>` |
 | `worker_python` | `""` | 空则自动查找 `.venv-lerobot/bin/python` |
 | `joint_lower_limits` / `joint_upper_limits` | 见 yaml | 臂关节动作归一化用的限位（与 `arm_controller.yaml` 一致） |
 
@@ -308,6 +315,7 @@ policy_node（策略推理节点）──► /right_arm/joint_trajectory + /left
 |---|---|---|---|
 | `/sim/observation`（仿真观测向量） | `std_msgs/Float32MultiArray` | `sim_robot_node` | 64 维观测 → `observation.state` |
 | `/camera/color/image_raw`（相机图像） | `sensor_msgs/Image` | `sim_robot_node` | 头部相机 RGB → `observation.images.head`（`image_key` 可配） |
+| `/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`（腕部相机图像） | `sensor_msgs/Image` | `sim_robot_node` | 腕部相机 RGB → `observation.images.left_wrist` / `right_wrist`；节点只订阅 checkpoint 实际要求的相机特征 |
 | `/sim/cloth_state`（衣物状态 JSON） | `std_msgs/String` | `sim_robot_node` | 取 `garment` 生成 task（VLA 用；ACT/Diffusion 忽略） |
 | `/joint_states`（关节状态） | `sensor_msgs/JointState` | `sim_robot_node` | 首帧/限速参考用的当前臂关节角 |
 | `/sim/reset`（仿真重置） | `std_msgs/String` | 外部/模拟 VR 桥 | 清空策略动作队列、丢弃旧缓存，等待重置后的新观测/图像 |
@@ -339,7 +347,9 @@ policy_node（策略推理节点）──► /right_arm/joint_trajectory + /left
 | `robot_type` | `"rm65_dual_arm"` | 传给 LeRobot 推理 pipeline |
 | `enabled` | `true` | 启动后是否立即发布动作（false 以暂停状态启动） |
 | `task` / `use_garment_task` | `"fold the t-shirt"` / `true` | VLA 任务描述 / 按 `/sim/cloth_state` 的 `garment` 自动生成 |
-| `image_key` | `"head"` | 图像特征名 `observation.images.<image_key>`（必须与训练数据集一致） |
+| `image_key` | `"head"` | 头部图像特征名 `observation.images.<image_key>`（必须与训练数据集一致） |
+| `wrist_cameras` | `true` | 允许使用左右腕部相机话题（checkpoint 要求腕部特征时需要为 true） |
+| `left_wrist_image_key` / `right_wrist_image_key` | `"left_wrist"` / `"right_wrist"` | 腕部图像特征名（与训练数据集一致） |
 | `reset_grace` | `0.15` | `/sim/reset` 后等待新观测/图像的秒数 |
 | `max_joint_velocity` | `1.5` | 关节目标变化限速 rad/s（0 关闭） |
 | `joint_lower_limits` / `joint_upper_limits` | 见 yaml | 动作反归一化用限位（与录制/`FoldingEnv` 一致） |
@@ -368,7 +378,8 @@ policy_node（策略推理节点）──► /right_arm/joint_trajectory + /left
 | `/sim/cloth_state`（衣物状态） | `std_msgs/String` | sim_robot_node（仿真桥节点） | 外部监控 / 后续 policy_node（策略推理节点） |
 | `/sim/status`（仿真状态） | `std_msgs/String` | sim_robot_node（仿真桥节点） | 外部监控 |
 | `/sim/observation`（仿真观测向量） | `std_msgs/Float32MultiArray` | sim_robot_node（仿真桥节点） | 后续 policy_node（策略推理节点）、data_recorder_node（数据录制节点） |
-| `/camera/color/image_raw`（相机彩色图像） | `sensor_msgs/Image` | sim_robot_node（仿真桥节点） | 后续 policy_node（策略推理节点）、data_recorder_node（数据录制节点） |
+| `/camera/color/image_raw`（相机彩色图像） | `sensor_msgs/Image` | sim_robot_node（仿真桥节点） | policy_node（策略推理节点）、data_recorder_node（数据录制节点） |
+| `/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`（腕部相机图像） | `sensor_msgs/Image` | sim_robot_node（仿真桥节点） | policy_node（策略推理节点）、data_recorder_node（数据录制节点） |
 | `/sim/reset`（仿真重置） | `std_msgs/String` | 外部/重置脚本 | sim_robot_node（仿真桥节点）、vr_retarget_node（VR 重定向节点）、data_recorder_node（数据录制节点）、policy_node（策略推理节点） |
 | `/teleop/state`（遥操作状态） | `std_msgs/String` | vr_retarget_node（VR 重定向节点） | 外部监控 |
 | `/data_recorder/command`（录制命令） | `std_msgs/String` | 外部脚本/终端 | data_recorder_node（数据录制节点） |
@@ -384,7 +395,7 @@ policy_node（策略推理节点）──► /right_arm/joint_trajectory + /left
 |---|---|---|---|---|
 | `data_replay_node`（数据回放节点） | 规划/未实现 | 数据集文件（离线读取） | 动作/重置话题 | 回放已录制 episode 验证数据 |
 | `real_robot_node`（真机驱动节点） | 规划/未实现 | `/right_arm/joint_trajectory`、`/left_arm/joint_trajectory`、`/right_gripper/command`、`/left_gripper/command`、重置话题 | `/joint_states`（`right_arm_joint_1..6`、`left_arm_joint_1..6` 等） | 通过 RealMan SDK/通信接口控制真机 RM65-B-V 双臂和夹爪，接口与 `sim_robot_node` 对齐；含安全限位/使能/急停/看门狗 |
-| 真机相机节点（驱动/相机发布） | 规划/未实现 | 真机相机驱动 | `/camera/color/image_raw` | 发布真机头部相机 RGB 图像；也可直接使用相机厂商 ROS 驱动 |
+| 真机相机节点（驱动/相机发布） | 规划/未实现 | 真机相机驱动 | `/camera/color/image_raw`、`/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw` | 发布真机头部/左右腕部相机 RGB 图像；也可直接使用相机厂商 ROS 驱动（按需改话题名） |
 | `mock_vr_bridge_node`（模拟 VR 桥接节点） | 已实现（`folding_teleop`，`vr_bridge_node` 的 mock 后端兼容入口） | 终端键盘/标准输入字节 | 与 `vr_bridge_node`（mock 后端）相同：`/vr/left_controller/pose`、`/vr/right_controller/pose`、`/vr/inputs`、`/vr/status`、`/sim/reset`（按 R 键） | 等价于 `vr_bridge_node` + `backend:=mock`，保留旧启动命令；按键：WASD/QE 移右手柄、IJKL/UO 移左手柄、G/H 切换左右 clutch、Z/X 切换左右夹爪、R 重置 |
 
 ---
@@ -424,18 +435,33 @@ ros2 launch folding_teleop policy.launch.py \
 
 ---
 
-## 11. 关于摄像头（当前仿真头部相机，及后续接真机摄像头）
+## 11. 关于摄像头（三路相机：头部 + 左右腕部）
 
-当前仿真已加入**仿真头部摄像头** `head_camera`（`robot.xml` 里挂在躯干顶部、朝前下方看桌面），并已设为各处的默认相机：
+当前仿真提供三路相机，**头部相机位置未改动**，并利用机器人模型里已有的左右腕部相机连杆新增了两个腕部相机：
 
-1. **`robot.xml`**：`torso` body 内新增 `head_camera`（含相机支架/外壳视觉 geom）以及 `head_camera_post`/`head_camera_body`；`overhead_camera` 仍保留可选。
-2. **`folding_sim`（`sim_robot_node.py` + `folding_sim.yaml`）**：`camera_name` 默认改为 `"head_camera"`；只支持**单路相机**，要同时发头部+俯视两路仍需改成多相机配置；临时切回俯视可加 `-p camera_name:=overhead_camera`。
-3. **`data_recorder_node` / `data_recorder.yaml`**：`camera_topic` 可配，图像特征名通过 `image_key` 参数控制（默认 `"head"` → `observation.images.head`）。换相机时改 `camera_topic`（和 `image_key`）即可；已有旧数据集特征名不一致时不能直接 resume，需新开数据集目录。多相机采集需再扩展多路缓存/同步。
-4. **`folding_env.py`**：`render_camera` 默认改为 `"head_camera"`（`scene_camera` 只用于 human 窗口）。
-5. **文档/启动脚本**：`README.md`、`NODE.md`、`STARTUP.md` 已同步为头部相机说明。
+1. **`robot.xml`**：
+   - 头部 `head_camera` 仍在躯干顶部（位置/朝向不变）。
+   - 模型原有 `right_camera_link` / `left_camera_link`（属于 `*_camera_rolink`，带 `*_camera_joint` 转动关节）内新增 `<camera name="right_wrist_camera" ...>`、`<camera name="left_wrist_camera" ...>`（局部 `pos="0 0 0.021" quat="0 0 1 0" fovy="70"`）。
+   - `ready` 关键帧把两个 `*_camera_joint` 设为 `0.8` rad（约 46°），腕部相机在 ready 姿态下能同时看到夹爪指尖与桌面/衣物；`home` 关键帧保持 0。
+   - 渲染时隐藏 debug `grasp_site`（红色球标记），避免遮挡腕部画面。
+2. **`folding_env.py`**：`FoldingEnv(..., render_camera="head_camera", extra_render_cameras=[...])` 支持多相机，`render()` 仍返回主相机，`render_all()` 返回 `{camera_name: HxWx3 rgb}`；`robot.xml` 中若相机名不存在会报错。
+3. **`folding_sim`（`sim_worker.py` + `sim_robot_node.py` + `folding_sim.yaml`）**：
+   - `wrist_cameras: true`（默认）：worker 一次渲染三路，返回 `images` 列表 + 拼接的 RGB payload（仍保留首路 `image` 字段兼容）；节点发布 `/camera/color/image_raw`（头部）、`/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`（`frame_id` 为相机名）；`wrist_cameras:=false` 仅发头部。
+   - 三路共用 `image_width/height` 和 `camera_fps`；若性能吃紧跟 `wrist_cameras:=false` 或降分辨率/帧率。
+   - 仿真发布 `Image.data` 使用 `array.array('B')` 赋值（避免 rclpy 逐字节转换导致 3 路图像发布拖慢仿真，实测三路相机 + viewer 下 RTF ≈ 1.0）。
+4. **`data_recorder_node` / `lerobot_worker.py`**：
+   - 录制头部 `image_key`（默认 `head`）及 `wrist_cameras=true` 时的 `left_wrist` / `right_wrist`，LeRobot 数据集特征为 `observation.images.head`、`observation.images.left_wrist`、`observation.images.right_wrist`（每条相机一段 mp4），每帧需要三路图像都属于最新才记录。
+   - 新 schema 与旧单相机数据集不兼容；默认 `dataset_root` 改为 `datasets/dual_arm_folding_3cam`，旧目录保留但不要混用。
+5. **`policy_node` / `lerobot_policy_worker.py`**：
+   - 启动时读取 checkpoint 的 `image_features`，自动订阅所需相机话题（单相机 checkpoint 只订阅头部；三相机 checkpoint 订阅三路），worker 一次接收所有图像并一起送入 LeRobot preprocessor/policy；若 checkpoint 需要腕部但 `wrist_cameras=false` 或话题缺失会启动报错并提示。
+   - 训练数据集有三路视频时，ACT/Diffusion 会为每路相机建视觉编码器；推理分辨率可与训练不同（LeRobot preprocessor 自动处理/缩放到模型输入尺寸）。
+6. **查看画面**：MuJoCo 窗口显示头部相机；左右腕部可用 rqt 查看：
+   ```bash
+   ros2 run rqt_image_view rqt_image_view /camera/left_wrist/image_raw
+   ros2 run rqt_image_view rqt_image_view /camera/right_wrist/image_raw
+   ```
 
-以后接**真机摄像头**时：在真机驱动/采集节点发布到 `camera_topic`（默认 `/camera/color/image_raw`），把 `data_recorder.yaml` 的 `camera_topic` 和 `image_key` 改成真机相机对应值即可；若真机只装头部相机，无需改代码。
-
+以后接**真机摄像头**时：在真机相机驱动中发布到上述三个话题（或修改 yaml 里 `camera_topic` / `left_wrist_camera_topic` / `right_wrist_camera_topic` 与对应 `image_key`）；若真机只装部分相机，可在录制/推理 yaml 把 `wrist_cameras` 设为 `false`，并用只含对应图像特征的数据集重新训练。
 
 ---
 
@@ -446,7 +472,7 @@ ros2 launch folding_teleop policy.launch.py \
 要接真机还需要补：
 
 1. **`real_robot_node`（真机驱动节点）**：和 `sim_robot_node` 保持同一套接口，订阅左右臂 `joint_trajectory`、左右夹爪命令、重置；通过 RealMan SDK/通信接口（网口/CAN，看实际方式）控制 RM65-B-V 和夹爪；发布 `/joint_states`（关节名与 `right_arm_joint_1..6`、`left_arm_joint_1..6` 对齐，给 `arm_controller_node`、`vr_retarget_node` 和策略节点用）。可按后端/适配层设计，方便接不同驱动库。
-2. **真机相机节点**（或接已有相机驱动）：发布 `/camera/color/image_raw`，给录制和策略推理用。
+2. **真机相机节点**（或接已有相机驱动）：发布头部与左右腕部相机话题（默认 `/camera/color/image_raw`、`/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`），给录制和策略推理用；只装部分相机时需调整 `wrist_cameras` 并重录数据集。
 3. **安全部分**：急停、关节限位/速度限制、通信看门狗（命令超时就保持/停止）、上电回零/使能流程；真机首次测试要低速低力矩。
 4. **观测空间对不上（关键差异）**：目前 `FoldingEnv` 的 64 维 `observation.state` 里包含 8 个布料关键点（仿真真值），真机上没有这些；`/sim/reset`、`/sim/observation`、`/sim/cloth_state` 也都是仿真特有话题。若要把策略直接搬到真机：
    - 真机只能提供相机图像 + 关节/夹爪状态；

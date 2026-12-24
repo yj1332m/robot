@@ -11,10 +11,14 @@ data_recorder_node:
     task: "fold the t-shirt"     # fallback task (overridden per garment if use_garment_task=true)
     use_garment_task: true       # derive task from /sim/cloth_state garment (tshirt/towel/pants/...)
     repo_id: "local/dual_arm_folding"
-    dataset_root: "datasets/dual_arm_folding_dr"  # relative -> <FOLDING_HOME>/...; empty -> datasets/<repo_id name>
+    # New 3-camera schema (head + left/right wrist) cannot resume old single-camera datasets.
+    dataset_root: "datasets/dual_arm_folding_3cam"  # relative -> <FOLDING_HOME>/...; empty -> datasets/<repo_id name>
     robot_type: "rm65_dual_arm"
     use_videos: true             # true -> MP4 via PyAV; false -> PNG images
-    image_key: "head"            # LeRobot image feature: observation.images.<image_key>
+    image_key: "head"            # primary/head LeRobot image feature: observation.images.<image_key>
+    wrist_cameras: true          # also record the two wrist cameras
+    left_wrist_image_key: "left_wrist"
+    right_wrist_image_key: "right_wrist"
 
     # LeRobot Python interpreter / worker script (empty -> auto-detect .venv-lerobot)
     worker_python: ""
@@ -29,6 +33,8 @@ data_recorder_node:
     cloth_state_topic: "/sim/cloth_state"
     joint_states_topic: "/joint_states"
     camera_topic: "/camera/color/image_raw"
+    left_wrist_camera_topic: "/camera/left_wrist/image_raw"
+    right_wrist_camera_topic: "/camera/right_wrist/image_raw"
     right_traj_topic: "/right_arm/joint_trajectory"
     left_traj_topic: "/left_arm/joint_trajectory"
     right_gripper_topic: "/right_gripper/command"

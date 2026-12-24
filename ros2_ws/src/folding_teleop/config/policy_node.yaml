@@ -10,7 +10,10 @@ policy_node:
     # Task string for VLA policies (ACT/Diffusion ignore it)
     task: "fold the t-shirt"     # fallback when use_garment_task is false / unknown garment
     use_garment_task: true       # derive task from /sim/cloth_state garment
-    image_key: "head"            # LeRobot image feature: observation.images.<image_key>
+    image_key: "head"            # primary LeRobot image feature: observation.images.<image_key>
+    wrist_cameras: true          # expose left/right wrist camera topics to the policy
+    left_wrist_image_key: "left_wrist"
+    right_wrist_image_key: "right_wrist"
     reset_grace: 0.15            # s to wait for fresh obs/image after /sim/reset
 
     # Safety: limit commanded joint change per control tick (rad/s * dt)
@@ -25,6 +28,8 @@ policy_node:
     # Topics
     observation_topic: "/sim/observation"
     camera_topic: "/camera/color/image_raw"
+    left_wrist_camera_topic: "/camera/left_wrist/image_raw"
+    right_wrist_camera_topic: "/camera/right_wrist/image_raw"
     cloth_state_topic: "/sim/cloth_state"
     joint_states_topic: "/joint_states"
     reset_topic: "/sim/reset"

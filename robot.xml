@@ -233,6 +233,7 @@
                           <inertial pos="-0.009 -1.1052E-09 -0.011436" quat="1.0 0.0 0.0 0.0" mass="0.03915" diaginertia="7.2029e-06 7.199e-06 1.1014e-05" />
                           <geom name="right_camera_link_collision" pos="0 0 0" quat="1.0 0.0 0.0 0.0" type="mesh" mesh="rm65_camera_link" contype="1" conaffinity="1" group="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
                           <geom name="right_camera_link_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="camera_dark" type="mesh" mesh="rm65_camera_link" contype="0" conaffinity="0" group="2" />
+                          <camera name="right_wrist_camera" pos="0 0 0.021" quat="0 0 1 0" fovy="70" />
                         </body>
                       </body>
                       <geom name="right_joint_6_band" type="cylinder" pos="0 0 0" size="0.038 0.012" material="joint_black" class="deco" />
@@ -304,6 +305,7 @@
                           <inertial pos="-0.009 -1.1052E-09 -0.011436" quat="1.0 0.0 0.0 0.0" mass="0.03915" diaginertia="7.2029e-06 7.199e-06 1.1014e-05" />
                           <geom name="left_camera_link_collision" pos="0 0 0" quat="1.0 0.0 0.0 0.0" type="mesh" mesh="rm65_camera_link" contype="1" conaffinity="1" group="3" condim="3" priority="1" solref="0.005 1" solimp="0.99 0.999 1e-05" friction="1 0.01 0.01" />
                           <geom name="left_camera_link_visual" pos="0 0 0" quat="1.0 0.0 0.0 0.0" material="camera_dark" type="mesh" mesh="rm65_camera_link" contype="0" conaffinity="0" group="2" />
+                          <camera name="left_wrist_camera" pos="0 0 0.021" quat="0 0 1 0" fovy="70" />
                         </body>
                       </body>
                       <geom name="left_joint_6_band" type="cylinder" pos="0 0 0" size="0.038 0.012" material="joint_black" class="deco" />
@@ -402,6 +404,6 @@
     <!-- home: arms hanging beside the base, clear of the table; safe initial state. -->
     <key name="home" qpos="0 0.7 1.8 0 -0.93 -1.5708 0 0 0 0 0.7 1.8 0 -0.93 1.5708 0 0 0" ctrl="0 0.7 1.8 0 -0.93 -1.5708 0 0 0 0 0.7 1.8 0 -0.93 1.5708 0 0 0" />
     <!-- ready: both grippers hovering 13 cm above the T-shirt, pointing straight down (open). -->
-    <key name="ready" qpos="1.6153 1.5003 1.5224 1.615 -1.5761 -0.1188 0 0 0 -1.6153 1.5003 1.5223 -1.615 -1.5761 3.2604 0 0 0" ctrl="1.6153 1.5003 1.5224 1.615 -1.5761 -0.1188 0 0 0 -1.6153 1.5003 1.5223 -1.615 -1.5761 3.2604 0 0 0" />
+    <key name="ready" qpos="1.6153 1.5003 1.5224 1.615 -1.5761 -0.1188 0.8 0 0 -1.6153 1.5003 1.5223 -1.615 -1.5761 3.2604 0.8 0 0" ctrl="1.6153 1.5003 1.5224 1.615 -1.5761 -0.1188 0.8 0 0 -1.6153 1.5003 1.5223 -1.615 -1.5761 3.2604 0.8 0 0" />
   </keyframe>
 </mujoco>

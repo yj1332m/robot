@@ -39,6 +39,7 @@ ros2 run folding_sim sim_robot_node --ros-args \
   [sim_robot_node]: reset (startup): episode=1 ...
   ```
 - 会弹出 `MuJoCo : dual_arm_folding_env` 窗口，默认显示**头部相机 `head_camera` 视角**（与录制进数据集的画面一致）；想用自由观察相机（左键旋转、右键平移、滚轮缩放）加 `-p viewer_camera:=free`。同时开窗口和相机渲染会自动用 GLFW 渲染。
+- 仿真同时发布三路相机：头部 `/camera/color/image_raw` 和左右腕部 `/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`（腕部相机挂在模型原有 `left_camera_link`/`right_camera_link` 上，`ready` 姿态下相机关节 0.8 rad；加 `-p wrist_cameras:=false` 可只发头部）。
 - 默认每次重置会随机换衣服（t恤/长袖/卫衣/毛巾/裤子/小t恤）并随机化颜色纹理、光照、摩擦/刚度等（`garment:=random`、`domain_randomization:=true`）；想固定单一衣服可加 `-p garment:=tshirt -p domain_randomization:=false`。
 - 不需要窗口就把 `-p show_viewer:=true` 去掉；相机图像默认来自仿真头部相机 `head_camera`（`publish_camera` 默认 true，关掉可加快仿真实时率；想切回俯视相机加 `-p camera_name:=overhead_camera`；窗口视角可用 `-p viewer_camera:=free` 切回自由相机）。
 
@@ -168,14 +169,18 @@ ros2 topic echo /teleop/state
 ros2 topic echo /sim/observation
 ```
 
-看相机画面（默认仿真头部相机 `head_camera`；需要终端 1 把 `publish_camera` 设为 `true`）：
+看相机画面（仿真头部 + 左右腕部相机；需要终端 1 把 `publish_camera` 设为 `true`）：
 
 ```bash
 cd ~/桌面/robot/ros2_ws
 source /opt/ros/humble/setup.bash
 source install/setup.bash
 ros2 run rqt_image_view rqt_image_view /camera/color/image_raw
+# 另开窗口看左右腕部相机：
+ros2 run rqt_image_view rqt_image_view /camera/left_wrist/image_raw
+ros2 run rqt_image_view rqt_image_view /camera/right_wrist/image_raw
 ```
+> 注意：腕部相机画面适合确认夹爪指尖与衣物的精确相对位置；头部相机位置未改动，MuJoCo 仿真窗口仍显示头部视角。
 
 ---
 
@@ -197,7 +202,8 @@ cd ~/桌面/robot/ros2_ws
 source /opt/ros/humble/setup.bash
 source install/setup.bash
 ros2 launch folding_teleop data_recorder.launch.py
-# 可选：指定数据集目录（默认 ~/桌面/robot/datasets/dual_arm_folding_dr）
+# 可选：指定数据集目录（默认 ~/桌面/robot/datasets/dual_arm_folding_3cam）
+# 注意：旧单相机数据集（dual_arm_folding_dr / dual_arm_folding_keyboard）不含腕部相机特征，不能直接 resume，请用新目录
 # ros2 launch folding_teleop data_recorder.launch.py dataset_root:=/home/user/data/folding
 ```
 
@@ -220,7 +226,7 @@ ros2 launch folding_teleop data_recorder.launch.py
   ros2 topic pub --once /data_recorder/command std_msgs/msg/String "{data: resume}"
   ```
 - 查看录制状态：`ros2 topic echo /data_recorder/status`（`buffered_frames`、`total_episodes`、`total_frames`、`dataset_root` 等）。
-- 数据集特征：`observation.state`（64 维，与 `FoldingEnv` 观测一致）、`observation.images.head`（头部仿真相机视频，`image_key` 参数可改）、`action`（14 维，与 `FoldingEnv` 动作空间一致）。
+- 数据集特征：`observation.state`（64 维，与 `FoldingEnv` 观测一致）、`observation.images.head`（头部仿真相机视频）、`observation.images.left_wrist` / `observation.images.right_wrist`（左右腕部相机视频，`wrist_cameras` 默认 true）、`action`（14 维，与 `FoldingEnv` 动作空间一致）。每条 episode 会写三路 mp4 视频。
 - 录制时仿真默认会随机衣服与域随机化（颜色/纹理/光照/物理参数），所以每条 episode 的图像和任务多样性更丰富；LeRobot 的 `task` 字段会自动跟随当前衣服（如 `fold the towel`、`fold the pants`）。查看当前衣服可用 `ros2 topic echo --once /sim/cloth_state` 看 `garment`/`domain` 字段。
 
 ---
@@ -242,7 +248,7 @@ ros2 launch folding_teleop policy.launch.py \
 ```
 
 - 正常输出：`[policy_node]: policy_node ready: type=act device=cuda rate=10.0 Hz ...`
-- 节点会订阅 `/sim/observation`、`/camera/color/image_raw`、`/sim/cloth_state`、`/joint_states`、`/sim/reset`，按 10 Hz 发布 `/right_arm/joint_trajectory`、`/left_arm/joint_trajectory`、左右夹爪命令。
+- 节点会订阅 `/sim/observation`、`/sim/cloth_state`、`/joint_states`、`/sim/reset`，并按 checkpoint 所需自动订阅 `/camera/color/image_raw` 和/或 `/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`；按 10 Hz 发布 `/right_arm/joint_trajectory`、`/left_arm/joint_trajectory`、左右夹爪命令。若训练数据是三路相机，checkpoint 会要求三路图像（`wrist_cameras=true`，默认开启）；若报缺腕部话题，确认终端 1 的仿真 `wrist_cameras` 为 true 且 `publish_camera:=true`。
 - 观察：`ros2 topic echo /policy/state`（`action_count`、`last_infer_ms`、`queued_actions`、`infer_errors`、`last_action` 等）。
 - 控制：`ros2 topic pub --once /policy/command std_msgs/msg/String "{data: pause}"`（也支持 `resume` / `reset` / `stop`）；或在该终端按键 `P` 暂停/继续、`R` 重置策略状态、`Q` 退出。
 - 每次发布 `/sim/reset`（或按 `R`）会清空策略动作队列并等待新观测/图像（`reset_grace`），开始新 episode。
@@ -280,4 +286,4 @@ reset
 - **窗口视角不能动**：已改为自由相机；需要重启终端 1 加载新代码。
 - **按键没反应**：确认终端 4 是交互终端且有焦点；`clutch` 没按（`G`/`H`）时移动手柄不会驱动机械臂。
 - **改了代码或拉了仓库后行为不对**：先在 `~/桌面/robot/ros2_ws` 执行 `colcon build --symlink-install`，并重启所有终端节点。
-- **相机开启后仿真变慢**：相机默认 5 Hz，可用 `-p publish_camera:=false` 关闭。
+- **相机开启后仿真变慢**：三路相机默认 5 Hz，可把 `camera_fps` 降到 5 或用 `-p wrist_cameras:=false` 只发头部、`-p publish_camera:=false` 完全关闭；录制时 `camera_fps` 建议设为 10 Hz。

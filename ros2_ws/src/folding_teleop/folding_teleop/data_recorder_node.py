@@ -12,6 +12,8 @@ Subscribed topics
 -----------------
     /sim/observation               std_msgs/Float32MultiArray (64-dim env obs -> observation.state)
     /camera/color/image_raw        sensor_msgs/Image (rgb8 -> observation.images.<image_key>)
+    /camera/left_wrist/image_raw   sensor_msgs/Image (rgb8 -> observation.images.left_wrist, optional)
+    /camera/right_wrist/image_raw  sensor_msgs/Image (rgb8 -> observation.images.right_wrist, optional)
     /joint_states                  sensor_msgs/JointState (fallback action + consistency)
     /right_arm/joint_trajectory    trajectory_msgs/JointTrajectory (commanded arm targets -> action)
     /left_arm/joint_trajectory     trajectory_msgs/JointTrajectory
@@ -27,7 +29,8 @@ Published topics
 Dataset features (per frame)
 ----------------------------
     observation.state              float32[64]  = /sim/observation (same layout as FoldingEnv obs)
-    observation.images.<image_key> video        = camera RGB (640x480), image_key default "head"
+    observation.images.<key>       video        = camera RGB (640x480); keys are "head" (primary) and,
+                                                  with wrist_cameras=true, "left_wrist"/"right_wrist"
     action                         float32[14]  = [right_arm_joint_1..6, left_arm_joint_1..6,
                                                    right_gripper, left_gripper]
         Arm joints are normalised to [-1, 1] using the joint limits (the same mapping
@@ -52,6 +55,7 @@ from __future__ import annotations
 import json
 import os
 import select
+import signal
 import struct
 import subprocess
 import sys
@@ -180,15 +184,13 @@ class DataRecorderNode(Node):
 
         # Latest sensor/command data.
         self._last_obs: Optional[list[float]] = None
-        self._last_image: Optional[bytes] = None
-        self._image_height = 0
-        self._image_width = 0
+        self._images: dict[str, dict[str, Any]] = {}
         self._arm_positions: dict[str, Optional[list[float]]] = {"right": None, "left": None}
         self._arm_targets: dict[str, Optional[list[float]]] = {"right": None, "left": None}
         self._gripper_open = {"right": 1.0, "left": 1.0}
         self._skip_until = 0.0
         self._current_garment: Optional[str] = None
-        self._warned_no_image_encoding = False
+        self._warned_no_image_encoding: set[str] = set()
 
         # Episode bookkeeping.
         self._paused = not self._recording_enabled_param
@@ -210,9 +212,10 @@ class DataRecorderNode(Node):
         self.create_subscription(
             Float32MultiArray, self._observation_topic, self._on_observation, 10
         )
-        self.create_subscription(
-            Image, self._camera_topic, self._on_image, 2
-        )
+        for key, topic in self._cameras:
+            self.create_subscription(
+                Image, topic, lambda msg, k=key: self._on_image(k, msg), 2
+            )
         self.create_subscription(
             JointState, self._joint_states_topic, self._on_joint_states, 10
         )
@@ -248,13 +251,13 @@ class DataRecorderNode(Node):
 
         self.get_logger().info(
             "data_recorder_node ready: rate=%.1f Hz, repo_id=%s, root=%s, task=%r, "
-            "image_key=%s, paused=%s, save_on_reset=%s, min_frames=%d"
+            "cameras=%s, paused=%s, save_on_reset=%s, min_frames=%d"
             % (
                 self._record_rate,
                 self._repo_id,
                 self._dataset_root,
                 self._task,
-                self._image_key,
+                [k for k, _ in self._cameras],
                 self._paused,
                 self._save_on_reset,
                 self._min_episode_frames,
@@ -281,6 +284,9 @@ class DataRecorderNode(Node):
             "robot_type": "rm65_dual_arm",
             "use_videos": True,
             "image_key": "head",
+            "wrist_cameras": True,
+            "left_wrist_image_key": "left_wrist",
+            "right_wrist_image_key": "right_wrist",
             "worker_python": "",
             "worker_script": "",
             "joint_lower_limits": [-3.106, -2.2689, -2.356, -3.106, -2.234, -6.28],
@@ -289,6 +295,8 @@ class DataRecorderNode(Node):
             "cloth_state_topic": "/sim/cloth_state",
             "joint_states_topic": "/joint_states",
             "camera_topic": "/camera/color/image_raw",
+            "left_wrist_camera_topic": "/camera/left_wrist/image_raw",
+            "right_wrist_camera_topic": "/camera/right_wrist/image_raw",
             "right_traj_topic": "/right_arm/joint_trajectory",
             "left_traj_topic": "/left_arm/joint_trajectory",
             "right_gripper_topic": "/right_gripper/command",
@@ -314,10 +322,26 @@ class DataRecorderNode(Node):
         self._robot_type = str(gp("robot_type").value).strip()
         self._use_videos = bool(gp("use_videos").value)
         self._image_key = str(gp("image_key").value).strip() or "head"
-        if not all(ch.isalnum() or ch in "_-" for ch in self._image_key):
-            raise ValueError(
-                f"image_key must contain only letters/digits/_/-, got {self._image_key!r}"
+        self._wrist_cameras = bool(gp("wrist_cameras").value)
+        self._left_wrist_image_key = str(gp("left_wrist_image_key").value).strip() or "left_wrist"
+        self._right_wrist_image_key = str(gp("right_wrist_image_key").value).strip() or "right_wrist"
+        cameras = [(self._image_key, str(gp("camera_topic").value))]
+        if self._wrist_cameras:
+            cameras.append(
+                (self._left_wrist_image_key, str(gp("left_wrist_camera_topic").value))
             )
+            cameras.append(
+                (self._right_wrist_image_key, str(gp("right_wrist_camera_topic").value))
+            )
+        keys = [k for k, _ in cameras]
+        if len(set(keys)) != len(keys):
+            raise ValueError(f"camera image keys must be unique, got {keys}")
+        for key in keys:
+            if not all(ch.isalnum() or ch in "_-" for ch in key):
+                raise ValueError(
+                    f"image key must contain only letters/digits/_/-, got {key!r}"
+                )
+        self._cameras: list[tuple[str, str]] = cameras
         self._lower = [float(v) for v in gp("joint_lower_limits").value]
         self._upper = [float(v) for v in gp("joint_upper_limits").value]
         if len(self._lower) != 6 or len(self._upper) != 6:
@@ -513,22 +537,20 @@ class DataRecorderNode(Node):
             if isinstance(garment, str) and garment.strip():
                 self._current_garment = garment.strip()
 
-    def _on_image(self, msg: Image) -> None:
+    def _on_image(self, key: str, msg: Image) -> None:
         if self._in_grace():
             return
         converted = _image_to_rgb_bytes(msg)
         if converted is None:
-            if not self._warned_no_image_encoding:
-                self._warned_no_image_encoding = True
+            if key not in self._warned_no_image_encoding:
+                self._warned_no_image_encoding.add(key)
                 self.get_logger().warning(
-                    f"unsupported/empty camera image (encoding={msg.encoding!r}, "
+                    f"unsupported/empty camera image for {key!r} (encoding={msg.encoding!r}, "
                     f"{msg.width}x{msg.height}); waiting for rgb8 frames"
                 )
             return
         h, w, rgb = converted
-        self._image_height = h
-        self._image_width = w
-        self._last_image = rgb
+        self._images[key] = {"height": h, "width": w, "bytes": rgb}
 
     def _on_joint_states(self, msg: JointState) -> None:
         if self._in_grace():
@@ -575,7 +597,7 @@ class DataRecorderNode(Node):
             self._discard_episode("sim reset")
         # Drop pre-reset caches and wait for fresh post-reset messages.
         self._last_obs = None
-        self._last_image = None
+        self._images = {}
         self._current_garment = None
         self._arm_positions = {"right": None, "left": None}
         self._arm_targets = {"right": None, "left": None}
@@ -705,21 +727,30 @@ class DataRecorderNode(Node):
         now = time.monotonic()
         if now < self._skip_until:
             return
-        if self._last_obs is None or self._last_image is None:
+        if self._last_obs is None:
             return
         if self._worker is None:
             return
+        if any(key not in self._images for key, _ in self._cameras):
+            return
         action = self._build_action()
+        image_metas = []
+        chunks = []
+        for key, _ in self._cameras:
+            img = self._images[key]
+            image_metas.append(
+                {"key": key, "height": img["height"], "width": img["width"]}
+            )
+            chunks.append(img["bytes"])
         header = {
             "cmd": "frame",
             "state": self._last_obs,
             "action": action,
-            "height": self._image_height,
-            "width": self._image_width,
+            "images": image_metas,
             "task": self._task_for_frame(),
         }
         try:
-            resp, _ = self._worker_request(header, payload=self._last_image)
+            resp, _ = self._worker_request(header, payload=b"".join(chunks))
         except Exception as exc:
             now = time.monotonic()
             if now - self._last_worker_error_log >= 1.0:
@@ -749,12 +780,14 @@ class DataRecorderNode(Node):
             "record_rate": self._record_rate,
             "use_videos": self._use_videos,
             "image_key": self._image_key,
+            "image_keys": [k for k, _ in self._cameras],
             "total_episodes": int(self._saved_episodes),
             "total_frames": int(self._saved_frames),
             "session_episodes": int(self._session_episodes),
             "session_frames": int(self._session_frames),
             "has_observation": self._last_obs is not None,
-            "has_image": self._last_image is not None,
+            "has_image": all(k in self._images for k, _ in self._cameras),
+            "images_present": [k for k, _ in self._cameras if k in self._images],
             "last_message": self._last_message,
         }
         self._pub_status.publish(String(data=json.dumps(status, separators=(",", ":"))))
@@ -814,6 +847,14 @@ class DataRecorderNode(Node):
 
 def main(args: Optional[list[str]] = None) -> None:
     rclpy.init(args=args)
+
+    def _handle_sigterm(_signum, _frame):
+        raise KeyboardInterrupt
+
+    try:
+        signal.signal(signal.SIGTERM, _handle_sigterm)
+    except Exception:
+        pass
     node: Optional[DataRecorderNode] = None
     exit_code = 0
     try:

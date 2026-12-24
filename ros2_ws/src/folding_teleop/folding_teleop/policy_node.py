@@ -11,6 +11,8 @@ Subscribed topics
 -----------------
     /sim/observation               std_msgs/Float32MultiArray  (64-dim obs -> observation.state)
     /camera/color/image_raw        sensor_msgs/Image           (head camera RGB -> observation.images.head)
+    /camera/left_wrist/image_raw   sensor_msgs/Image           (optional: observation.images.left_wrist)
+    /camera/right_wrist/image_raw  sensor_msgs/Image           (optional: observation.images.right_wrist)
     /sim/cloth_state               std_msgs/String             (garment -> task string)
     /joint_states                  sensor_msgs/JointState      (measured arm joints for safety rate limit)
     /sim/reset                     std_msgs/String             (reset policy queue + wait for fresh obs)
@@ -169,9 +171,7 @@ class PolicyNode(Node):
 
         # Latest observations / state.
         self._last_obs: Optional[list[float]] = None
-        self._last_image: Optional[bytes] = None
-        self._image_height = 0
-        self._image_width = 0
+        self._images: dict[str, dict[str, Any]] = {}
         self._current_garment: Optional[str] = None
         self._measured_arms: dict[str, Optional[list[float]]] = {"right": None, "left": None}
         self._last_targets: dict[str, Optional[list[float]]] = {"right": None, "left": None}
@@ -192,11 +192,16 @@ class PolicyNode(Node):
         self._is_tty = False
         self._setup_keyboard()
 
+        self._required_image_features: list[str] = []
         self._start_worker()
 
         # ROS interfaces.
         self.create_subscription(Float32MultiArray, self._observation_topic, self._on_observation, 10)
-        self.create_subscription(Image, self._camera_topic, self._on_image, 2)
+        for feature_name in self._required_image_features:
+            topic = self._camera_topics[feature_name]
+            self.create_subscription(
+                Image, topic, lambda msg, k=feature_name: self._on_image(k, msg), 2
+            )
         self.create_subscription(String, self._cloth_state_topic, self._on_cloth_state, 10)
         self.create_subscription(JointState, self._joint_states_topic, self._on_joint_states, 10)
         self.create_subscription(String, self._reset_topic, self._on_sim_reset, 10)
@@ -243,6 +248,9 @@ class PolicyNode(Node):
             "task": "fold the t-shirt",
             "use_garment_task": True,
             "image_key": "head",
+            "wrist_cameras": True,
+            "left_wrist_image_key": "left_wrist",
+            "right_wrist_image_key": "right_wrist",
             "reset_grace": 0.15,
             "max_joint_velocity": 1.5,
             "joint_lower_limits": [-3.106, -2.2689, -2.356, -3.106, -2.234, -6.28],
@@ -251,6 +259,8 @@ class PolicyNode(Node):
             "worker_script": "",
             "observation_topic": "/sim/observation",
             "camera_topic": "/camera/color/image_raw",
+            "left_wrist_camera_topic": "/camera/left_wrist/image_raw",
+            "right_wrist_camera_topic": "/camera/right_wrist/image_raw",
             "cloth_state_topic": "/sim/cloth_state",
             "joint_states_topic": "/joint_states",
             "reset_topic": "/sim/reset",
@@ -281,6 +291,27 @@ class PolicyNode(Node):
         self._task = str(gp("task").value).strip() or "fold the t-shirt"
         self._use_garment_task = bool(gp("use_garment_task").value)
         self._image_key = str(gp("image_key").value).strip() or "head"
+        self._wrist_cameras = bool(gp("wrist_cameras").value)
+        self._left_wrist_image_key = str(gp("left_wrist_image_key").value).strip() or "left_wrist"
+        self._right_wrist_image_key = str(gp("right_wrist_image_key").value).strip() or "right_wrist"
+        camera_configs = [(self._image_key, str(gp("camera_topic").value))]
+        if self._wrist_cameras:
+            camera_configs.append(
+                (self._left_wrist_image_key, str(gp("left_wrist_camera_topic").value))
+            )
+            camera_configs.append(
+                (self._right_wrist_image_key, str(gp("right_wrist_camera_topic").value))
+            )
+        keys = [k for k, _ in camera_configs]
+        if len(set(keys)) != len(keys):
+            raise ValueError(f"camera image keys must be unique, got {keys}")
+        self._camera_topics: dict[str, str] = {}
+        for key, topic in camera_configs:
+            if not all(ch.isalnum() or ch in "_-" for ch in key):
+                raise ValueError(
+                    f"image key must contain only letters/digits/_/-, got {key!r}"
+                )
+            self._camera_topics[f"observation.images.{key}"] = topic
         self._reset_grace = max(0.0, float(gp("reset_grace").value))
         self._max_joint_velocity = max(0.0, float(gp("max_joint_velocity").value))
         self._lower = [float(v) for v in gp("joint_lower_limits").value]
@@ -349,43 +380,65 @@ class PolicyNode(Node):
         if not header.get("ok"):
             raise RuntimeError(f"policy worker error: {header.get('error')}")
 
-        resp, _ = self._worker_request(
-            {
-                "cmd": "load",
-                "checkpoint": self._checkpoint,
-                "device": self._device,
-                "robot_type": self._robot_type,
-                "trust_remote_code": False,
-            }
-        )
-        self._policy_info = resp
-        # Basic compatibility checks with this project's observation/action layout.
-        image_features = resp.get("image_features", [])
-        expected_image = f"observation.images.{self._image_key}"
-        if image_features:
-            names = [f["name"] for f in image_features]
-            if len(names) != 1:
-                raise RuntimeError(
-                    f"checkpoint expects {len(names)} images {names}, but policy_node currently "
-                    "provides a single camera; train with one observation.images.* feature"
-                )
-            if expected_image not in names:
-                raise RuntimeError(
-                    f"checkpoint expects image feature {names[0]!r} but policy_node provides "
-                    f"{expected_image!r}; set parameter image_key:={names[0].split('.')[-1]}"
-                )
-        state_dim = resp.get("state_dim")
-        if state_dim is not None and int(state_dim) != 64:
-            raise RuntimeError(
-                f"checkpoint expects observation.state dim {state_dim}, but the simulator "
-                "observation/recorder state is 64-dim"
+        try:
+            resp, _ = self._worker_request(
+                {
+                    "cmd": "load",
+                    "checkpoint": self._checkpoint,
+                    "device": self._device,
+                    "robot_type": self._robot_type,
+                    "trust_remote_code": False,
+                }
             )
-        action_dim = resp.get("action_dim")
-        if action_dim is not None and int(action_dim) != 14:
-            raise RuntimeError(
-                f"checkpoint expects action dim {action_dim}, but this robot uses 14-dim actions"
-            )
+            self._policy_info = resp
+            # Basic compatibility checks with this project's observation/action layout.
+            image_features = resp.get("image_features", [])
+            names = [str(f["name"]) for f in image_features]
+            missing = [name for name in names if name not in self._camera_topics]
+            if missing:
+                raise RuntimeError(
+                    f"checkpoint requires image feature(s) {missing}, but policy_node is "
+                    f"configured for {sorted(self._camera_topics)}. Enable wrist_cameras or set "
+                    "camera_topic / left_wrist_camera_topic / right_wrist_camera_topic and "
+                    "image_key /*_wrist_image_key to match the checkpoint."
+                )
+            state_dim = resp.get("state_dim")
+            if state_dim is not None and int(state_dim) != 64:
+                raise RuntimeError(
+                    f"checkpoint expects observation.state dim {state_dim}, but the simulator "
+                    "observation/recorder state is 64-dim"
+                )
+            action_dim = resp.get("action_dim")
+            if action_dim is not None and int(action_dim) != 14:
+                raise RuntimeError(
+                    f"checkpoint expects action dim {action_dim}, but this robot uses 14-dim actions"
+                )
+        except Exception:
+            self._stop_worker_after_failed_load()
+            raise
+        self._required_image_features = names
         self._last_message = f"policy loaded ({resp.get('policy_type')}, {resp.get('device')})"
+
+    def _stop_worker_after_failed_load(self) -> None:
+        worker = self._worker
+        self._worker = None
+        if worker is None:
+            return
+        try:
+            if worker.poll() is None:
+                send_msg(worker.stdin, {"cmd": "close"})
+                worker.wait(timeout=3.0)
+        except Exception:
+            try:
+                worker.terminate()
+                worker.wait(timeout=2.0)
+            except Exception:
+                pass
+        try:
+            if worker.stdin is not None:
+                worker.stdin.close()
+        except Exception:
+            pass
 
     def _worker_request(self, header: dict, payload: bytes = b"") -> tuple[dict, bytes]:
         with self._worker_lock:
@@ -463,16 +516,14 @@ class PolicyNode(Node):
         if values:
             self._last_obs = values
 
-    def _on_image(self, msg: Image) -> None:
+    def _on_image(self, feature_name: str, msg: Image) -> None:
         if self._in_grace():
             return
         converted = _image_to_rgb_bytes(msg)
         if converted is None:
             return
         h, w, rgb = converted
-        self._image_height = h
-        self._image_width = w
-        self._last_image = rgb
+        self._images[feature_name] = {"height": h, "width": w, "bytes": rgb}
 
     def _on_cloth_state(self, msg: String) -> None:
         if self._in_grace():
@@ -513,7 +564,7 @@ class PolicyNode(Node):
             return
         self._reset_policy("sim reset")
         self._last_obs = None
-        self._last_image = None
+        self._images = {}
         self._current_garment = None
         self._last_targets = {"right": None, "left": None}
         self._skip_until = time.monotonic() + self._reset_grace
@@ -606,23 +657,30 @@ class PolicyNode(Node):
         now = time.monotonic()
         if now < self._skip_until:
             return
-        if self._last_obs is None or self._last_image is None:
+        if self._last_obs is None:
             return
         if self._worker is None:
             return
-        image_feature = f"observation.images.{self._image_key}"
+        if any(name not in self._images for name in self._required_image_features):
+            return
+        image_metas = []
+        chunks = []
+        for name in self._required_image_features:
+            img = self._images[name]
+            image_metas.append(
+                {"key": name, "height": img["height"], "width": img["width"]}
+            )
+            chunks.append(img["bytes"])
         task = self._task_for_frame()
         header = {
             "cmd": "infer",
             "state": self._last_obs,
-            "image_key": image_feature,
-            "height": self._image_height,
-            "width": self._image_width,
+            "images": image_metas,
             "task": task,
             "robot_type": self._robot_type,
         }
         try:
-            resp, _ = self._worker_request(header, payload=self._last_image)
+            resp, _ = self._worker_request(header, payload=b"".join(chunks))
         except Exception as exc:
             self._infer_errors += 1
             now = time.monotonic()
@@ -657,7 +715,13 @@ class PolicyNode(Node):
             "paused": bool(self._paused),
             "worker_alive": bool(worker_alive),
             "has_observation": self._last_obs is not None,
-            "has_image": self._last_image is not None,
+            "has_image": all(
+                name in self._images for name in self._required_image_features
+            ),
+            "image_features_required": list(self._required_image_features),
+            "images_present": [
+                name for name in self._required_image_features if name in self._images
+            ],
             "garment": self._current_garment,
             "task": self._task_for_frame(),
             "action_count": int(self._action_count),

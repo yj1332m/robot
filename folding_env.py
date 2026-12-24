@@ -422,6 +422,7 @@ class FoldingEnv(gym.Env):
         garment_pool: Optional[Sequence[str]] = None,
         domain_randomization: bool = False,
         render_camera: str = "head_camera",
+        extra_render_cameras: Optional[Sequence[str]] = None,
         render_size: tuple[int, int] = (480, 640),
         progress_scale: float = 10.0,
         success_bonus: float = 10.0,
@@ -459,7 +460,15 @@ class FoldingEnv(gym.Env):
         self._garment_param = garment
         self._garment_pool = pool
         self._domain_randomization = bool(domain_randomization)
-        self.render_camera = render_camera
+        self.render_camera = str(render_camera)
+        extras = [str(c) for c in (extra_render_cameras or [])]
+        for name in extras:
+            if name == self.render_camera:
+                raise ValueError(f"extra_render_cameras duplicates primary camera {name!r}")
+        if len(set(extras)) != len(extras):
+            raise ValueError("extra_render_cameras contains duplicate names")
+        self.extra_render_cameras = extras
+        self.render_cameras = [self.render_camera] + extras
         self.render_size = tuple(render_size)
         self.progress_scale = float(progress_scale)
         self.success_bonus = float(success_bonus)
@@ -467,6 +476,9 @@ class FoldingEnv(gym.Env):
         self.time_penalty = float(time_penalty)
 
         self._renderer = None
+        # Hide debug sites (e.g. grasp_site red markers) from rendered camera images.
+        self._render_option = mujoco.MjvOption()
+        self._render_option.sitegroup[:] = 0
         self._viewer = None
         self._viewer_model = None
         self._steps = 0
@@ -780,7 +792,16 @@ class FoldingEnv(gym.Env):
         if self._ready_key < 0:
             self._ready_key = -1
 
-        self._cam_id = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_CAMERA, self.render_camera)
+        self._cam_ids: dict[str, int] = {}
+        for name in self.render_cameras:
+            cid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_CAMERA, name)
+            if cid < 0:
+                raise ValueError(
+                    f"camera {name!r} not found in model; available cameras: "
+                    f"{[mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_CAMERA, i) for i in range(m.ncam)]}"
+                )
+            self._cam_ids[name] = int(cid)
+        self._cam_id = self._cam_ids[self.render_camera]
 
     def _setup_spaces(self) -> None:
         self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(14,), dtype=np.float32)
@@ -1058,6 +1079,13 @@ class FoldingEnv(gym.Env):
         if self._viewer.is_running():
             self._viewer.sync()
 
+    def _ensure_renderer(self):
+        if self._renderer is None:
+            self._renderer = mujoco.Renderer(
+                self.model, height=self.render_size[0], width=self.render_size[1]
+            )
+        return self._renderer
+
     def render(self):
         if self.render_mode is None:
             return None
@@ -1065,13 +1093,23 @@ class FoldingEnv(gym.Env):
             self._sync_viewer()
             return None
         if self.render_mode == "rgb_array":
-            if self._renderer is None:
-                self._renderer = mujoco.Renderer(
-                    self.model, height=self.render_size[0], width=self.render_size[1]
-                )
-            self._renderer.update_scene(self.data, camera=self._cam_id)
-            return self._renderer.render()
+            renderer = self._ensure_renderer()
+            renderer.update_scene(self.data, camera=self._cam_id, scene_option=self._render_option)
+            return renderer.render()
         return None
+
+    def render_all(self) -> dict[str, np.ndarray]:
+        """Render every configured camera (primary first, then extras)."""
+        if self.render_mode != "rgb_array":
+            return {}
+        renderer = self._ensure_renderer()
+        images: dict[str, np.ndarray] = {}
+        for name in self.render_cameras:
+            renderer.update_scene(
+                self.data, camera=self._cam_ids[name], scene_option=self._render_option
+            )
+            images[name] = renderer.render()
+        return images
 
     def close(self) -> None:
         if self._renderer is not None:

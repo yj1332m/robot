@@ -1,7 +1,7 @@
 # 双机械臂叠衣服 MuJoCo 4 环境
 
 ## 文件
-- `robot.xml`：完整场景（RM65-B-V 双臂 + 桌子 + MuJoCo 4 `flexcomp` 真实布料 T 恤 + 相机（默认躯干顶部仿真头部相机 `head_camera`，另保留 `overhead_camera` 俯视相机）+ 关键帧 `home`/`ready`）
+- `robot.xml`：完整场景（RM65-B-V 双臂 + 桌子 + MuJoCo 4 `flexcomp` 真实布料 T 恤 + 相机：默认躯干顶部仿真头部相机 `head_camera`，以及挂在模型原有左右腕部相机连杆上的 `left_wrist_camera` / `right_wrist_camera`，另保留 `overhead_camera` 俯视相机 + 关键帧 `home`/`ready`）
 - `meshes/`：机器人/躯干 STL 网格 + 6 套平铺 2D 布料衣服网格（`tshirt.obj`、`long_sleeve.obj`、`sweatshirt.obj`、`towel.obj`、`pants.obj`、`small_tshirt.obj`，含 UV；由 `tools/generate_garments.py` 生成）
 - `folding_env.py`：Gymnasium 环境 `FoldingEnv`（注册为 `FoldingEnv-v0`；支持多款衣服、域随机化）
 - `tools/generate_garments.py`：生成衣服 2D 网格（OBJ+UV）的脚本
@@ -36,7 +36,7 @@ EOF
 - **奖励**：基于折叠进度（8 个关键点到折叠目标位置的贴合度 × 布料贴桌平坦度）的势能变化 × 10，成功 +10，动作惩罚 1e-3；参数可在构造函数调整。
 - **成功条件**：领口/下摆/左右袖关键点 xy 误差分别在容差内（4.5/3.5/4/4 cm），且所有布料顶点高度在桌面附近（< 1.09 m）。
 - **终止/截断**：成功或数值发散终止；`max_episode_steps=500`（10 s）截断。
-- **渲染**：`render_mode="rgb_array"`（默认 `head_camera` 仿真头部相机，可传 `render_camera="overhead_camera"` 用俯视相机）或 `"human"`（`scene_camera` 实时窗口）。
+- **渲染**：`render_mode="rgb_array"`（默认 `head_camera` 仿真头部相机，可传 `render_camera="overhead_camera"` 用俯视相机；`extra_render_cameras=["left_wrist_camera", "right_wrist_camera"]` 可一次渲染多路，用 `env.render_all()` 返回 `{cam_name: image}`）或 `"human"`（`scene_camera` 实时窗口）。
 
 > 折叠成功判定与奖励为基线设计，可按训练需求在 `SUCCESS_GROUPS` / 构造参数中修改。
 
@@ -57,7 +57,7 @@ cd ~/桌面/robot/ros2_ws
 colcon build --symlink-install
 source install/setup.bash
 
-# 启动仿真桥（默认发布相机 640x480@5Hz；show_viewer:=true 时窗口默认显示头部相机视角，viewer_camera:=free 为自由相机）
+# 启动仿真桥（默认发布头部+左右腕部三路相机 640x480@5Hz；show_viewer:=true 时窗口默认显示头部相机视角，viewer_camera:=free 为自由相机）
 ros2 launch folding_sim sim.launch.py
 # 或关闭相机（约实时 1x，3 秒物理/秒）
 ros2 launch folding_sim sim.launch.py publish_camera:=false
@@ -75,6 +75,7 @@ ros2 launch folding_sim sim.launch.py publish_camera:=false
 | 订阅 | `/sim/reset` | `std_msgs/String` | 重置：空串/`reset`，或 JSON `{"seed":0,"randomize":true,"garment":"random","domain_randomization":true}` |
 | 发布 | `/joint_states` | `sensor_msgs/JointState` | 18 个机器人关节（不含布料顶点）位置/速度 |
 | 发布 | `/camera/color/image_raw` | `sensor_msgs/Image` | 头部仿真相机 `head_camera` RGB（`rgb8`，默认 640x480，5 Hz；可用 `camera_name:=overhead_camera` 切回俯视相机） |
+| 发布 | `/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw` | `sensor_msgs/Image` | 左右腕部相机（模型原有 `left_camera_link`/`right_camera_link`，关节 `*_camera_joint` 在 ready 关键帧设为 0.8；`wrist_cameras:=false` 可关闭）RGB `rgb8`，与头部同分辨率/帧率 |
 | 发布 | `/sim/cloth_state` | `std_msgs/String` (JSON) | 折叠进度、成功标志、关键点误差、衣物质心/高度、8 关键点、TCP 位姿、当前 `garment` 及 `domain` 随机化参数 |
 | 发布 | `/sim/status` | `std_msgs/String` (JSON) | 仿真时间、步数、奖励、终止/截断、rtf、接触数、reset 计数等 |
 | 发布 | `/sim/observation` | `std_msgs/Float32MultiArray` | 与 Gym 环境一致的 64 维观测向量 |
@@ -104,7 +105,7 @@ pt.time_from_start = Duration(sec=1, nanosec=0)
 msg.points = [pt]
 # publish to /right_arm/joint_trajectory
 ```
-节点参数在 `ros2_ws/src/folding_sim/config/folding_sim.yaml`（`control_rate`、`randomize`、`garment`（默认 `random`）、`domain_randomization`（默认 `true`）、`auto_reset`、`max_episode_steps`、`camera_fps`、`image_width/height`、话题名、`worker_python`/`model` 等）。
+节点参数在 `ros2_ws/src/folding_sim/config/folding_sim.yaml`（`control_rate`、`randomize`、`garment`（默认 `random`）、`domain_randomization`（默认 `true`）、`auto_reset`、`max_episode_steps`、`camera_fps`、`image_width/height`、`wrist_cameras`、`left/right_wrist_camera_topic`、话题名、`worker_python`/`model` 等）。
 
 ### VR 桥接节点（`folding_teleop/vr_bridge_node`，多后端可插拔）
 
@@ -231,9 +232,10 @@ ros2 run folding_teleop data_recorder_node --ros-args \
 |---|---|---|
 | `observation.state` | `float32[64]` | `/sim/observation`（与 `FoldingEnv` 64 维观测一致） |
 | `observation.images.head`（由 `image_key` 参数决定，默认 `head`） | video `(480, 640, 3)` | `/camera/color/image_raw`（默认 `head_camera` 仿真头部相机） |
+| `observation.images.left_wrist` / `observation.images.right_wrist`（`wrist_cameras=true` 时默认录制） | video `(480, 640, 3)` | `/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`（左右腕部相机） |
 | `action` | `float32[14]` | 12 臂关节目标（按关节限位归一化到 [-1,1]）+ 2 夹爪（`1 - 2*open`），与 `FoldingEnv` 14 维动作空间一致 |
 
-**订阅**：`/sim/observation`、`/sim/cloth_state`（读取当前 `garment` 自动生成 task）、`/camera/color/image_raw`、`/joint_states`、`/right_arm/joint_trajectory`、`/left_arm/joint_trajectory`、`/right_gripper/command`、`/left_gripper/command`、`/sim/reset`、`/data_recorder/command`  
+**订阅**：`/sim/observation`、`/sim/cloth_state`（读取当前 `garment` 自动生成 task）、`/camera/color/image_raw`、`/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`、`/joint_states`、`/right_arm/joint_trajectory`、`/left_arm/joint_trajectory`、`/right_gripper/command`、`/left_gripper/command`、`/sim/reset`、`/data_recorder/command`
 **发布**：`/data_recorder/status`（1 Hz JSON：录制状态、缓冲帧数、总 episode/帧数、数据集路径等）
 
 **episode 控制**
@@ -247,15 +249,17 @@ ros2 run folding_teleop data_recorder_node --ros-args \
 - 交互终端按键：`S` 保存当前 episode、`D` 丢弃、`P` 暂停/继续、`Q` 保存并退出（`Ctrl+C` 也会先保存当前 episode）。
 - 每次保存同时写出视频/parquet（默认用 h264/ultrafast 编码，比默认 AV1 快很多）；退出时调用 `finalize()` 写元数据统计。数据集目录已有 `meta/info.json` 时会自动 `resume` 追加 episode。
 
-**参数**：`ros2_ws/src/folding_teleop/config/data_recorder.yaml`（`record_rate=10.0`、`min_episode_frames=10`、`max_episode_frames=300`（超过自动保存当前episode，防止忘记按 R 导致几千帧长时间编码卡顿；0 关闭）、`save_on_reset`、`recording_enabled`、`task`（回退任务描述）、`use_garment_task`（默认 true，按当前衣服自动生成 task）、`repo_id="local/dual_arm_folding"`、`dataset_root`（默认 `~/桌面/robot/datasets/dual_arm_folding_dr`）、`robot_type`、`use_videos`、`image_key`（图像特征名，默认 `head` → `observation.images.head`）、`worker_python`、关节限位、话题名等）。
+**参数**：`ros2_ws/src/folding_teleop/config/data_recorder.yaml`（`record_rate=10.0`、`min_episode_frames=10`、`max_episode_frames=300`（超过自动保存当前episode，防止忘记按 R 导致几千帧长时间编码卡顿；0 关闭）、`save_on_reset`、`recording_enabled`、`task`（回退任务描述）、`use_garment_task`（默认 true，按当前衣服自动生成 task）、`repo_id="local/dual_arm_folding"`、`dataset_root`（默认 `~/桌面/robot/datasets/dual_arm_folding_3cam`）、`robot_type`、`use_videos`、`image_key`（头部特征名，默认 `head` → `observation.images.head`）、`wrist_cameras=true`、`left_wrist_image_key=left_wrist`、`right_wrist_image_key=right_wrist`、`worker_python`、关节限位、话题名等）。旧单相机数据集（`dual_arm_folding_dr`/`dual_arm_folding_keyboard`）特征不含腕部相机，不能直接 resume，请使用新的 `dataset_root`。
 
 **读取验证示例**
 ```bash
 .venv-lerobot/bin/python - <<'EOF'
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
-ds = LeRobotDataset("local/dual_arm_folding", root="datasets/dual_arm_folding_dr")
+ds = LeRobotDataset("local/dual_arm_folding", root="datasets/dual_arm_folding_3cam")
 print(ds)
 print(ds[0]["observation.state"].shape, ds[0]["action"].shape, ds[0]["task"])
+for k in ("observation.images.head", "observation.images.left_wrist", "observation.images.right_wrist"):
+    print(k, ds[0][k].shape)
 EOF
 ```
 
@@ -265,7 +269,7 @@ EOF
 
 ### 训练（LeRobot CLI，`lerobot-train`）
 
-数据录到 `datasets/dual_arm_folding_dr` 后可以直接用 LeRobot 自带命令行训练（不需要写训练代码）。`.venv-lerobot` 已安装 `lerobot[dataset,training]`（含 accelerate 等训练依赖）。
+数据录到 `datasets/dual_arm_folding_3cam` 后可以直接用 LeRobot 自带命令行训练（不需要写训练代码）。`.venv-lerobot` 已安装 `lerobot[dataset,training]`（含 accelerate 等训练依赖）。
 
 ```bash
 cd ~/桌面/robot
@@ -273,7 +277,7 @@ source .venv-lerobot/bin/activate
 
 lerobot-train \
   --dataset.repo_id=local/dual_arm_folding \
-  --dataset.root=$HOME/桌面/robot/datasets/dual_arm_folding_dr \
+  --dataset.root=$HOME/桌面/robot/datasets/dual_arm_folding_3cam \
   --dataset.video_backend=pyav \
   --policy.type=act \
   --policy.device=cuda \
@@ -287,7 +291,7 @@ lerobot-train \
   --num_workers=4 \
   --trackio.enable=false
 ```
-- 数据集特征自动识别：`observation.state`(64) + `observation.images.head`(video) + `action`(14)，归一化统计自动用数据集/checkpoint 里的。
+- 数据集特征自动识别：`observation.state`(64) + `observation.images.head` + `observation.images.left_wrist` + `observation.images.right_wrist`(各一个 video) + `action`(14)，策略模型会自动为每路相机建视觉编码器；归一化统计自动用数据集/checkpoint 里的。
 - `--policy.type=act` 或 `diffusion`；8GB 显存 OOM 时把 `--batch_size` 降到 4（可加 `--policy.use_vae=false` 省显存）。
 - 首次运行会联网下载 ResNet18 预训练权重；TorchCodec 的 FFmpeg 警告可忽略（用 `--dataset.video_backend=pyav`）。
 - 训练产物：`outputs/act_folding/checkpoints/<step>/pretrained_model/`，同时会写 `config.json`、`model.safetensors`、`policy_preprocessor.json`、`policy_postprocessor.json`。
@@ -310,8 +314,8 @@ ros2 launch folding_teleop policy.launch.py \
   device:=cuda control_rate:=10.0
 ```
 
-- **订阅**：`/sim/observation`、`/camera/color/image_raw`、`/sim/cloth_state`（取 garment 生成 task）、`/joint_states`（安全限速参考）、`/sim/reset`、`/policy/command`
+- **订阅**：`/sim/observation`、`/camera/color/image_raw`、`/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`（节点按 checkpoint 的 `image_features` 自动只订阅需要的相机）、`/sim/cloth_state`（取 garment 生成 task）、`/joint_states`（安全限速参考）、`/sim/reset`、`/policy/command`
 - **发布**：左右臂 `joint_trajectory`（单点关节目标，rad）、左右 `gripper/command`（1 开 0 闭）、`/policy/state`（1 Hz JSON：policy 类型/设备、action 数、推理耗时、队列长度、最近 action、错误数等）
 - **命令**：`/policy/command` 支持 `pause` / `resume` / `reset` / `stop`；交互终端按键 `P` 暂停/继续、`R` 重置策略状态、`Q` 退出。每次 `/sim/reset` 会自动清空策略动作队列并等待新观测/图像（`reset_grace`）。
 - **动作换算**：与录制数据集完全一致：`action[0:6]`/`action[6:12]` 用关节限位映射到弧度目标，`action[12]`/`action[13]` 夹爪 `open=(1-a)/2`；每帧关节变化量受 `max_joint_velocity`（默认 1.5 rad/s）限制。
-- **参数**：`ros2_ws/src/folding_teleop/config/policy_node.yaml`（`checkpoint`、`device`、`control_rate=10.0`（应与数据 fps 一致）、`image_key="head"`、`use_garment_task`、`max_joint_velocity`、关节限位、话题名、`worker_python` 等）。
+- **参数**：`ros2_ws/src/folding_teleop/config/policy_node.yaml`（`checkpoint`、`device`、`control_rate=10.0`（应与数据 fps 一致）、`image_key="head"`、`wrist_cameras=true`、`left/right_wrist_image_key`、`use_garment_task`、`max_joint_velocity`、关节限位、话题名、`worker_python` 等）。单相机 checkpoint 仍可用（只订阅头部），三相机 checkpoint 需要 `wrist_cameras=true` 或对应腕部话题配置。

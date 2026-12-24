@@ -139,6 +139,9 @@ class Worker:
         else:
             frame_skip = max(1, int(round(1.0 / (float(args.control_rate) * timestep))))
 
+        extra_render_cameras = (
+            ["left_wrist_camera", "right_wrist_camera"] if getattr(args, "wrist_cameras", False) else []
+        )
         self.env = FoldingEnv(
             model_path=model_path,
             frame_skip=frame_skip,
@@ -149,6 +152,7 @@ class Worker:
             domain_randomization=bool(args.domain_randomization),
             render_mode="rgb_array" if args.render else None,
             render_camera=args.camera_name,
+            extra_render_cameras=extra_render_cameras,
             render_size=(int(args.camera_height), int(args.camera_width)),
         )
         self.model = self.env.model
@@ -248,7 +252,27 @@ class Worker:
             "gripper_max": float(GRIPPER_MAX),
             "render_enabled": env.render_mode == "rgb_array",
             "render_camera": env.render_camera,
+            "cameras": list(env.render_cameras),
         }
+
+    @staticmethod
+    def _encode_images(images: dict) -> tuple[list[dict], bytes]:
+        """Pack rendered camera frames into JSON metadata + concatenated RGB bytes."""
+        metas = []
+        chunks = []
+        for name, img in images.items():
+            arr = np.ascontiguousarray(img, dtype=np.uint8)
+            metas.append(
+                {
+                    "name": name,
+                    "height": int(arr.shape[0]),
+                    "width": int(arr.shape[1]),
+                    "channels": int(arr.shape[2]),
+                    "encoding": "rgb8",
+                }
+            )
+            chunks.append(arr.tobytes())
+        return metas, b"".join(chunks)
 
     def state(self) -> dict:
         env = self.env
@@ -310,19 +334,16 @@ class Worker:
 
         if cmd == "step":
             action = np.asarray(header.get("action", [0.0] * 14), dtype=np.float32)
+            want_render = bool(header.get("render")) and env.render_mode == "rgb_array"
             if self._viewer is not None:
                 with self._viewer.lock():
                     obs, reward, terminated, truncated, info = env.step(action)
                     state = self.state()
-                    img = None
-                    if header.get("render") and env.render_mode == "rgb_array":
-                        img = env.render()
+                    images = env.render_all() if want_render else None
             else:
                 obs, reward, terminated, truncated, info = env.step(action)
                 state = self.state()
-                img = None
-                if header.get("render") and env.render_mode == "rgb_array":
-                    img = env.render()
+                images = env.render_all() if want_render else None
             self._sync_viewer()
             resp = {
                 "ok": True,
@@ -337,15 +358,11 @@ class Worker:
             if header.get("render"):
                 if env.render_mode != "rgb_array":
                     resp["image_error"] = "render not enabled (start worker with --render)"
-                elif img is not None:
-                    img = np.ascontiguousarray(img, dtype=np.uint8)
-                    out_payload = img.tobytes()
-                    resp["image"] = {
-                        "height": int(img.shape[0]),
-                        "width": int(img.shape[1]),
-                        "channels": int(img.shape[2]),
-                        "encoding": "rgb8",
-                    }
+                elif images:
+                    metas, out_payload = self._encode_images(images)
+                    resp["images"] = metas
+                    # Backward-compatible single-image fields for the primary camera.
+                    resp["image"] = {k: v for k, v in metas[0].items() if k != "name"}
             return resp, out_payload
 
         if cmd == "render":
@@ -353,19 +370,16 @@ class Worker:
                 return {"ok": False, "error": "render not enabled"}, b""
             if self._viewer is not None:
                 with self._viewer.lock():
-                    img = np.ascontiguousarray(env.render(), dtype=np.uint8)
+                    images = env.render_all()
             else:
-                img = np.ascontiguousarray(env.render(), dtype=np.uint8)
+                images = env.render_all()
             self._sync_viewer()
+            metas, out_payload = self._encode_images(images)
             return {
                 "ok": True,
-                "image": {
-                    "height": int(img.shape[0]),
-                    "width": int(img.shape[1]),
-                    "channels": int(img.shape[2]),
-                    "encoding": "rgb8",
-                },
-            }, img.tobytes()
+                "images": metas,
+                "image": {k: v for k, v in metas[0].items() if k != "name"},
+            }, out_payload
 
         if cmd == "close":
             return {"ok": True, "bye": True}, b""
@@ -401,6 +415,11 @@ def main(argv=None) -> int:
     parser.add_argument("--camera-name", default="head_camera")
     parser.add_argument("--camera-width", type=int, default=640)
     parser.add_argument("--camera-height", type=int, default=480)
+    parser.add_argument(
+        "--wrist-cameras",
+        action="store_true",
+        help="also render left_wrist_camera and right_wrist_camera (same resolution)",
+    )
     args = parser.parse_args(argv)
 
     stdin = sys.stdin.buffer
