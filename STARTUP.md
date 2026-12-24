@@ -38,9 +38,9 @@ ros2 run folding_sim sim_robot_node --ros-args \
   [sim_robot_node]: sim_robot_node ready: MuJoCo 4.2.0 ...
   [sim_robot_node]: reset (startup): episode=1 ...
   ```
-- 会弹出 `MuJoCo : dual_arm_folding_env` 窗口（自由相机：左键旋转、右键平移、滚轮缩放）。
+- 会弹出 `MuJoCo : dual_arm_folding_env` 窗口，默认显示**头部相机 `head_camera` 视角**（与录制进数据集的画面一致）；想用自由观察相机（左键旋转、右键平移、滚轮缩放）加 `-p viewer_camera:=free`。同时开窗口和相机渲染会自动用 GLFW 渲染。
 - 默认每次重置会随机换衣服（t恤/长袖/卫衣/毛巾/裤子/小t恤）并随机化颜色纹理、光照、摩擦/刚度等（`garment:=random`、`domain_randomization:=true`）；想固定单一衣服可加 `-p garment:=tshirt -p domain_randomization:=false`。
-- 不需要窗口就把 `-p show_viewer:=true` 去掉；相机图像默认来自仿真头部相机 `head_camera`（`publish_camera` 默认 true，关掉可加快仿真实时率；想切回俯视相机加 `-p camera_name:=overhead_camera`）。
+- 不需要窗口就把 `-p show_viewer:=true` 去掉；相机图像默认来自仿真头部相机 `head_camera`（`publish_camera` 默认 true，关掉可加快仿真实时率；想切回俯视相机加 `-p camera_name:=overhead_camera`；窗口视角可用 `-p viewer_camera:=free` 切回自由相机）。
 
 ---
 

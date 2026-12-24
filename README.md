@@ -57,7 +57,7 @@ cd ~/桌面/robot/ros2_ws
 colcon build --symlink-install
 source install/setup.bash
 
-# 启动仿真桥（默认发布相机 640x480@5Hz）
+# 启动仿真桥（默认发布相机 640x480@5Hz；show_viewer:=true 时窗口默认显示头部相机视角，viewer_camera:=free 为自由相机）
 ros2 launch folding_sim sim.launch.py
 # 或关闭相机（约实时 1x，3 秒物理/秒）
 ros2 launch folding_sim sim.launch.py publish_camera:=false

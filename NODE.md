@@ -208,6 +208,8 @@ policy_node（策略推理节点）──► /right_arm/joint_trajectory + /left
 
 **实现文件**：`ros2_ws/src/folding_sim/folding_sim/sim_robot_node.py`（+ `sim_worker.py` + `folding_env.py`）
 
+**窗口视角**：`show_viewer:=true` 时 MuJoCo 窗口默认固定显示 `viewer_camera` 参数指定的相机（默认 `head_camera`，与录制数据一致）；设为 `viewer_camera:=free` 恢复自由旋转/缩放相机。
+
 **多款衣服与域随机化**：`FoldingEnv` 支持 6 套平铺 2D 薄壳衣服（`tshirt`、`long_sleeve`、`sweatshirt`、`towel`、`pants`、`small_tshirt`，网格由 `tools/generate_garments.py` 生成，各自有 8 个关键点/折叠目标/成功组）。仿真参数 `garment`（默认配置为 `random`，每次 reset 随机换衣服）和 `domain_randomization`（默认配置为 `true`，随机化衣服颜色/程序化纹理、光照、头部相机轻微抖动、布料刚度/厚度/阻尼/质量/半径、布料与桌面摩擦、桌面/地面颜色）控制数据多样性；可在 `/sim/reset` JSON 中按 episode 覆盖，例如 `{"garment":"tshirt","domain_randomization":false}` 固定衣服并关闭随机化。`obs_mode="full"` 因衣服顶点数不同只支持固定 `garment`。
 **启动命令**：`ros2 launch folding_sim sim.launch.py` 或 `ros2 run folding_sim sim_robot_node --ros-args --params-file .../folding_sim.yaml`
 

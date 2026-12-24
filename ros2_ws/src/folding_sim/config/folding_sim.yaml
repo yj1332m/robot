@@ -12,6 +12,7 @@ sim_robot_node:
     auto_reset: false            # auto reset when episode terminates/truncates
     publish_camera: true
     show_viewer: false          # true -> pop up MuJoCo interactive viewer window (needs DISPLAY)
+    viewer_camera: "head_camera"  # viewer fixed camera name, or "free" for orbit camera
     camera_name: "head_camera"   # simulated head camera on torso (overhead_camera also available)
     camera_topic: "/camera/color/image_raw"
     image_width: 640

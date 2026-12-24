@@ -203,6 +203,7 @@ class SimRobotNode(Node):
             "auto_reset": False,
             "publish_camera": True,
             "show_viewer": False,
+            "viewer_camera": "head_camera",  # viewer fixed camera name, or "free" for orbit camera
             "camera_name": "head_camera",
             "camera_topic": "/camera/color/image_raw",
             "image_width": 640,
@@ -237,6 +238,7 @@ class SimRobotNode(Node):
         self._auto_reset = bool(gp("auto_reset").value)
         self._publish_camera = bool(gp("publish_camera").value)
         self._show_viewer = bool(gp("show_viewer").value)
+        self._viewer_camera = str(gp("viewer_camera").value).strip() or "head_camera"
         self._camera_name = str(gp("camera_name").value)
         self._camera_topic = str(gp("camera_topic").value)
         self._image_width = int(gp("image_width").value)
@@ -320,7 +322,7 @@ class SimRobotNode(Node):
         if self._publish_camera:
             cmd += ["--render"]
         if self._show_viewer:
-            cmd += ["--viewer"]
+            cmd += ["--viewer", "--viewer-camera", self._viewer_camera]
         if self._model_param:
             model = str(Path(self._model_param).expanduser())
             if not Path(model).is_file():
@@ -329,7 +331,12 @@ class SimRobotNode(Node):
 
         worker_env = os.environ.copy()
         # Headless-friendly offscreen rendering for the camera topic unless the user overrides it.
-        worker_env.setdefault("MUJOCO_GL", "egl")
+        # With the interactive viewer on a display, use GLFW so viewer + camera rendering can
+        # coexist (EGL + viewer raises "Failed to make the EGL context current").
+        if self._show_viewer and os.environ.get("DISPLAY"):
+            worker_env.setdefault("MUJOCO_GL", "glfw")
+        else:
+            worker_env.setdefault("MUJOCO_GL", "egl")
         self._worker = subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None, env=worker_env
         )

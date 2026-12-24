@@ -156,20 +156,38 @@ class Worker:
         self.model_path = str(model_path)
         self._viewer = None
         self._viewer_enabled = bool(args.viewer)
+        self._viewer_camera = str(getattr(args, "viewer_camera", "head_camera") or "head_camera")
         if self._viewer_enabled:
             self._launch_viewer()
         self._build_joint_lists()
 
     def _launch_viewer(self) -> None:
-        """Open a passive viewer bound to the current model/data."""
+        """Open a passive viewer bound to the current model/data.
+
+        Defaults to the head/perception camera (same view as the recorded
+        camera topic); pass ``--viewer-camera free`` for the orbit camera.
+        """
         self._viewer = mujoco.viewer.launch_passive(self.model, self.data)
-        # Free camera (mouse orbit/pan/zoom works); initial view similar to scene_camera.
+        cam_name = self._viewer_camera
+        cid = -1
+        if cam_name.lower() != "free":
+            cid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, cam_name)
         with self._viewer.lock():
-            self._viewer.cam.type = mujoco.mjtCamera.mjCAMERA_FREE
-            self._viewer.cam.lookat[:] = [0.32, 0.0, 1.08]
-            self._viewer.cam.distance = 2.0
-            self._viewer.cam.azimuth = 159.0
-            self._viewer.cam.elevation = -33.0
+            if cid >= 0:
+                self._viewer.cam.type = mujoco.mjtCamera.mjCAMERA_FIXED
+                self._viewer.cam.fixedcamid = cid
+            else:
+                if cam_name.lower() != "free":
+                    print(
+                        f"[sim_worker] viewer camera {cam_name!r} not found; using free camera",
+                        file=sys.stderr,
+                    )
+                # Free camera (mouse orbit/pan/zoom works); initial view similar to scene_camera.
+                self._viewer.cam.type = mujoco.mjtCamera.mjCAMERA_FREE
+                self._viewer.cam.lookat[:] = [0.32, 0.0, 1.08]
+                self._viewer.cam.distance = 2.0
+                self._viewer.cam.azimuth = 159.0
+                self._viewer.cam.elevation = -33.0
 
     def _sync_viewer(self) -> None:
         v = self._viewer
@@ -375,6 +393,11 @@ def main(argv=None) -> int:
     )
     parser.add_argument("--render", action="store_true", help="enable RGB rendering")
     parser.add_argument("--viewer", action="store_true", help="open a MuJoCo interactive viewer window")
+    parser.add_argument(
+        "--viewer-camera",
+        default="head_camera",
+        help="fixed camera shown in the viewer (name from robot.xml) or 'free' for orbit camera",
+    )
     parser.add_argument("--camera-name", default="head_camera")
     parser.add_argument("--camera-width", type=int, default=640)
     parser.add_argument("--camera-height", type=int, default=480)
