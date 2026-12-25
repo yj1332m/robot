@@ -10,10 +10,12 @@ lift together, carry the bag to the target zone, lower it, release and
 retract.  Reuses the same RM65 dual-arm robot, table, head/wrist cameras and
 the 14-dim action / 64-dim observation shapes as ``FoldingEnv``.
 
-The environment resets to the same vertical ``ready`` keyframe as
-``FoldingEnv`` (both grippers pointing down above the bag).  To grasp the bag
-from the sides, rotate the grippers horizontal pointing inward (VR controllers
-or equivalent orientation input), then slide them in from left/right.
+The environment resets to ``carry_ready``: the standard vertical
+``ready`` pose with both grippers pointing down, raised ~10 cm so the fingers
+clear the tall tote bag (the folding env's lower ready pose would hover only
+a few mm above the bag top).  To grasp the bag from the sides, rotate the
+grippers horizontal pointing inward (VR controllers or equivalent orientation
+input), then slide them in from left/right.
 
 Gripper / handle geometry:
     With the gripper pointing inward (local z -> -y for left / +y for right,
@@ -129,6 +131,18 @@ HANDLE_POST_Z_REL = (
 GRASP_SITE_SIDE_OFFSET = 0.026
 GRASP_SITE_X_OFFSET = GRASP_SITE_SIDE_OFFSET  # backwards-compatible alias
 GRASP_SITE_Z = HANDLE_BAR_Z
+
+# CarryEnv uses a vertical raised version of the standard "ready" pose: the
+# same downward-pointing grippers, lifted ~10 cm so the fingers (bottom ~1.245
+# m) clear the 12 cm tall tote bag top (z=1.14) instead of hovering only a few
+# mm above it (which looked like clipping/overlap with the bag).  Injected as
+# the "carry_ready" keyframe; FoldingEnv keeps the original lower "ready".
+CARRY_READY_KEYFRAME = "carry_ready"
+CARRY_READY_DZ = 0.10
+CARRY_READY_Q = {
+    "right": [1.9528, 1.5146, 1.4055, 1.9443, -1.6528, -0.2061],
+    "left": [-1.9527, 1.5146, 1.4054, -1.9443, -1.6528, 3.3476],
+}
 
 # Default task layout (table coordinates, x forward / y left).
 DEFAULT_START_XY = np.array([0.350, 0.0], dtype=np.float64)
@@ -415,6 +429,18 @@ class CarryEnv(gym.Env):
             raise RuntimeError("carry_env XML marker missing")
         xml = xml.replace(marker, bag_xml + zone_xml(), 1)
 
+        # Vertical raised ready keyframe (right arm 6, camera, grippers,
+        # left arm 6, camera, grippers); grippers open, downward orientation.
+        qr = CARRY_READY_Q["right"]
+        ql = CARRY_READY_Q["left"]
+        q_list = list(qr) + [0.8, 0.0, 0.0] + list(ql) + [0.8, 0.0, 0.0]
+        q_str = " ".join(f"{float(v):.5f}" for v in q_list)
+        carry_key = (
+            f'    <key name="{CARRY_READY_KEYFRAME}" qpos="{q_str}" ctrl="{q_str}" />\n'
+        )
+        if "</keyframe>" not in xml:
+            raise RuntimeError("robot.xml template has no </keyframe> closing tag")
+        xml = xml.replace("</keyframe>", carry_key + "  </keyframe>", 1)
         return xml
 
     def _apply_post_randomization(self, model: mujoco.MjModel, params: dict[str, Any]) -> None:
@@ -647,7 +673,9 @@ class CarryEnv(gym.Env):
                 raise ValueError(f"target marker geom target_bag_{suffix} not found")
             self._target_gids[suffix] = int(gid)
 
-        self._ready_key = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_KEY, READY_KEYFRAME)
+        self._ready_key = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_KEY, CARRY_READY_KEYFRAME)
+        if self._ready_key < 0:
+            self._ready_key = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_KEY, READY_KEYFRAME)
         if self._ready_key < 0:
             self._ready_key = -1
 

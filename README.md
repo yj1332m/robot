@@ -46,7 +46,7 @@ EOF
 
 叠衣服布料自由度太高、操作难度大；`CarryEnv` 是同一台 RM65 双臂机器人上的更简单任务，并且真正需要**双臂协同**：桌上有一只刚性手提袋（约 9×34×12 cm，`carry_bag`），袋子**左右两侧**各有一个竖直环形提手（`carry_bag_handle_left/right_*_geom`），提手环在 x-z 平面内、**洞朝左右外侧**（左提手洞朝 +y，右提手洞朝 -y；袋口内部为深黑色 `carry_bag_opening_mat`，提手/横杆用独立彩色材质 `carry_bag_handle_mat`，默认橙色，域随机化时随机与袋体色相错开的非黑彩色）：提手顶部是沿 x 方向的 9×2×2.5 cm 横杆（中心在袋子外侧 y=±0.18 m、z=1.20 m），两根立柱沿 x 方向相距 6.6 cm（厚 1.2 cm），形成宽 6.6 cm、高 4.75 cm 的洞。两只夹爪从**左右两边往里**（左臂夹爪指向 -y，右臂夹爪指向 +y，两指上下张开）水平伸进提手洞：下指从横杆下方穿过洞、上指在横杆上方，然后竖直闭合夹住横杆；下指直接托住袋子重量，双臂一起把袋子抬离桌面，搬到目标框内放下、张开双爪并退开。
 
-- **模型/重置**：复用 `robot.xml` 的双臂、桌子、三路相机和竖直 `ready` 重置姿态（与叠衣服相同：两夹爪朝下悬在袋子上方张开）；CarryEnv 复用时移除布料 `flexcomp`，注入袋体（`carry_bag`，带 `freejoint`，默认质量 0.25 kg）+ 左右侧提手环（各 1 根横杆 + 2 根立柱）+ 袋口深色开口视觉 geom + 目标框边框 `target_bag_*`（纯视觉无碰撞）。提手中心移到袋子外侧 y=±0.18 m，使侧向提手环与竖直 `ready` 夹爪（y=±0.14 m）互不接触，重置时袋子不被碰动。`vr_retarget_node` 和 `arm_controller_node` 在启动及 `/sim/reset` 后把目标位姿同步到实测机器人位姿（`arm_controller_node` 等到收到真实 `/joint_states` 后才做 IK），因此重置稳定。
+- **模型/重置**：复用 `robot.xml` 的双臂、桌子、三路相机；CarryEnv 复用移除布料 `flexcomp`，注入袋体（`carry_bag`，带 `freejoint`，默认质量 0.25 kg）+ 左右侧提手环（各 1 根横杆 + 2 根立柱）+ 袋口深色开口视觉 geom + 目标框边框 `target_bag_*`（纯视觉无碰撞），并注入 **`carry_ready`** 关键帧作为重置姿态：仍是竖直朝下的 ready 姿态（两夹爪张开在袋子上方），但整体抬高约 10 cm（TCP z≈1.25，指底 z≈1.245），因为 12 cm 高的手提袋顶面在 z=1.14，原 ready 高度（TCP z≈1.15）几乎贴着袋顶、看起来像穿模；抬高后与袋子间隙约 10 cm。提手中心在袋子外侧 y=±0.18 m，与夹爪（y=±0.14）互不接触。`vr_retarget_node` 和 `arm_controller_node` 在启动及 `/sim/reset` 后把目标位姿同步到实测机器人位姿（`arm_controller_node` 等到收到真实 `/joint_states` 后才做 IK），因此重置稳定。
 - **夹爪/提手配合**：需要先用 VR 手柄把两只夹爪转到**水平朝内**（左臂本地 z→-y、右臂本地 z→+y，本地 y→+z），两指沿 z 上下张开约 6.9 cm，指垫宽 3.2 cm（沿 x）、长 8.4 cm（沿 y）；可穿过提手洞（x 宽 6.6 cm、z 高 4.75 cm）；夹住 2.5 cm 高的横杆时闭合度约 0.65。提手/袋体 contact 用 `solref="0.001 1"`，下指从下方支撑，搬起和移动时夹持很稳。
 - **动作**：与 `FoldingEnv` 完全一致：`Box(-1, 1, (14,))` = 右臂 6 关节 + 左臂 6 关节（按限位归一化位置目标）+ 右/左夹爪（-1 全开、+1 全闭）。
 - **观测**：与 `FoldingEnv` 同为 64 维（前 40 维一致）；后 24 维（8×3）为任务点：
@@ -77,12 +77,12 @@ EOF
 ros2 launch folding_sim carry_sim.launch.py publish_camera:=true show_viewer:=true
 # 或 ros2 launch folding_sim sim.launch.py env_type:=carry max_episode_steps:=1000
 ```
-重置后两臂是标准竖直 `ready` 姿态（夹爪朝下在袋子上方），所以先用 VR 手柄转向再抓取：
+重置后两臂是竖直朝下的 `carry_ready` 姿态（夹爪张开悬在袋子上方，整体比标准 `ready` 抬高约 10 cm 避免碰到袋顶），所以先用 VR 手柄转向再抓取：
 1. 终端 4 用 `backend:=openvr`（或其它 VR 手柄后端）启动；双手握持手柄（clutch 握持）后，把手柄转到**夹爪水平朝内**（左臂指向 -y、右臂指向 +y，两指上下张开），并移动到提手外侧的侧向预备位置：左右 TCP 约 (0.35, ±0.24, 1.20)；
 2. 按住 clutch 向中间平移约 8.6 cm 到 TCP (0.35, ±0.154, 1.20)：下指穿进侧面提手洞、横杆位于上下两指之间，袋子不会被碰动；
 3. 按扳机（trigger）闭合双爪夹紧横杆（闭合度约 0.64–0.65）；
 4. 两手一起抬起约 6 cm、向前约 5.5 cm 到目标框上方，再下降约 6 cm 放回桌面；
-5. 松开扳机张开双爪，后退离开；`/sim/status` 的 `success` 变 true（`/sim/cloth_state` 的 `bag` 字段显示位置/目标偏差/倾角/是否在框内/是否松开/`lifted_with_both_arms`）。`R` 重置（松开 clutch、回到竖直 `ready` 姿态）。
+5. 松开扳机张开双爪，后退离开；`/sim/status` 的 `success` 变 true（`/sim/cloth_state` 的 `bag` 字段显示位置/目标偏差/倾角/是否在框内/是否松开/`lifted_with_both_arms`）。`R` 重置（松开 clutch、回到竖直 `carry_ready` 姿态）。
 键盘 mock（左手 `WASD/QE` 左臂、右手 `IJKL/UO` 右臂；`G`/`H` 左/右 clutch；`Z`/`X` 左/右夹爪；`T/V` 左腕俯仰、`Y/N` 右腕俯仰）目前只有俯仰键能绕世界 y 轴把夹爪前后倾斜，不能直接转向左右两侧；侧向抓取请用 VR 转向（后续也可扩展 mock 的左右偏航键）。
 
 录制搬运数据请用独立数据集目录（不要与叠衣服混用）：
