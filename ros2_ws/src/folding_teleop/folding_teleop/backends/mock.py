@@ -1,14 +1,14 @@
 """Mock VR backend: keyboard input in the terminal (no VR hardware needed).
 
 Same key bindings as the original ``mock_vr_bridge_node``:
-    Right controller:  W/S = forward/back (+x/-x), A/D = left/right (+y/-y),
+    Left controller:   W/S = forward/back (+x/-x), A/D = left/right (+y/-y),
                        Q/E = up/down (+z/-z)
-    Left controller:   I/K = forward/back (+x/-x), J/L = left/right (+y/-y),
+    Right controller:  I/K = forward/back (+x/-x), J/L = left/right (+y/-y),
                        U/O = up/down (+z/-z)
-    G = toggle right clutch (grip button),  H = toggle left clutch
-    Z = toggle right gripper (closed/open), X = toggle left gripper
-    T/V = pitch right wrist forward (horizontal) / back (vertical)
-    Y/N = pitch left  wrist forward (horizontal) / back (vertical)
+    G = toggle left clutch (grip button),   H = toggle right clutch
+    Z = toggle left gripper (closed/open), X = toggle right gripper
+    T/V = pitch left  wrist forward (horizontal) / back (vertical)
+    Y/N = pitch right wrist forward (horizontal) / back (vertical)
     R = publish /sim/reset, release both clutches and zero wrist pitch
     Ctrl+C / Ctrl-D / closed stdin = quit
 
@@ -34,7 +34,7 @@ import numpy as np
 from .base import ControllerState, VrBackend, VrState, matrix_to_quaternion, orthonormalize_3x3
 
 # Robot-frame directions for each movement key.
-RIGHT_KEYS = {
+LEFT_KEYS = {
     "w": np.array([1.0, 0.0, 0.0]),
     "s": np.array([-1.0, 0.0, 0.0]),
     "a": np.array([0.0, 1.0, 0.0]),
@@ -42,7 +42,7 @@ RIGHT_KEYS = {
     "q": np.array([0.0, 0.0, 1.0]),
     "e": np.array([0.0, 0.0, -1.0]),
 }
-LEFT_KEYS = {
+RIGHT_KEYS = {
     "i": np.array([1.0, 0.0, 0.0]),
     "k": np.array([-1.0, 0.0, 0.0]),
     "j": np.array([0.0, 1.0, 0.0]),
@@ -54,10 +54,10 @@ LEFT_KEYS = {
 # Wrist pitch keys: (arm, sign) with sign=-1 tilting the gripper forward
 # (from pointing down at ready toward horizontal +x), +1 tilting back.
 ROT_KEYS = {
-    "t": ("right", -1.0),
-    "v": ("right", 1.0),
-    "y": ("left", -1.0),
-    "n": ("left", 1.0),
+    "t": ("left", -1.0),
+    "v": ("left", 1.0),
+    "y": ("right", -1.0),
+    "n": ("right", 1.0),
 }
 
 
@@ -194,9 +194,9 @@ class MockBackend(VrBackend):
 
         self.logger.info(
             "mock backend ready (speed=%.2f m/s, pitch=%.2f rad/s, keyboard=%s)\n"
-            "  right arm: W/S 前后(+x/-x)  A/D 左右(+y/-y)  Q/E 上下(+z/-z)   G 切换右clutch   T/V 右腕前倾/后仰\n"
-            "  left  arm: I/K 前后(+x/-x)  J/L 左右(+y/-y)  U/O 上下(+z/-z)   H 切换左clutch   Y/N 左腕前倾/后仰\n"
-            "  Z 切换右夹爪(闭/开)   X 切换左夹爪   R 重置仿真(回正手腕)   Ctrl+C 退出"
+            "  left  arm: W/S 前后(+x/-x)  A/D 左右(+y/-y)  Q/E 上下(+z/-z)   G 切换左clutch   T/V 左腕前倾/后仰\n"
+            "  right arm: I/K 前后(+x/-x)  J/L 左右(+y/-y)  U/O 上下(+z/-z)   H 切换右clutch   Y/N 右腕前倾/后仰\n"
+            "  Z 切换左夹爪(闭/开)   X 切换右夹爪   R 重置仿真(回正手腕)   Ctrl+C 退出"
             % (self._move_speed, self._pitch_speed, self._keyboard_source)
         )
         if self._keyboard_source == "x11":
@@ -246,20 +246,20 @@ class MockBackend(VrBackend):
         if ch in RIGHT_KEYS or ch in LEFT_KEYS or ch in ROT_KEYS:
             self._key_active[ch] = now
         elif ch == "g":
-            self._grip["right"] = not self._grip["right"]
-            self.logger.info(f"right clutch (grip) -> {'PRESSED' if self._grip['right'] else 'released'}")
-        elif ch == "h":
             self._grip["left"] = not self._grip["left"]
             self.logger.info(f"left clutch (grip) -> {'PRESSED' if self._grip['left'] else 'released'}")
+        elif ch == "h":
+            self._grip["right"] = not self._grip["right"]
+            self.logger.info(f"right clutch (grip) -> {'PRESSED' if self._grip['right'] else 'released'}")
         elif ch == "z":
-            self._gripper_closed["right"] = not self._gripper_closed["right"]
-            self.logger.info(
-                f"right gripper -> {'CLOSED (trigger=1)' if self._gripper_closed['right'] else 'OPEN (trigger=0)'}"
-            )
-        elif ch == "x":
             self._gripper_closed["left"] = not self._gripper_closed["left"]
             self.logger.info(
                 f"left gripper -> {'CLOSED (trigger=1)' if self._gripper_closed['left'] else 'OPEN (trigger=0)'}"
+            )
+        elif ch == "x":
+            self._gripper_closed["right"] = not self._gripper_closed["right"]
+            self.logger.info(
+                f"right gripper -> {'CLOSED (trigger=1)' if self._gripper_closed['right'] else 'OPEN (trigger=0)'}"
             )
         elif ch == "r":
             self._grip = {"right": False, "left": False}

@@ -87,7 +87,7 @@ policy_node（策略推理节点）──► /right_arm/joint_trajectory + /left
 
 | 后端名 | 适用设备 | 数据来源方式 | 说明 |
 |---|---|---|---|
-| `mock` | 无硬件测试 | X11 物理按键状态（交互终端）/ 标准输入字节回退 | 默认后端；支持多键同时按住（X11 模式）、松手即停、无连发延迟；按键：WASD/QE 移右手柄、IJKL/UO 移左手柄、G/H 切换左右 clutch、Z/X 切换左右夹爪、T/V 右腕俯仰（前倾/后仰）、Y/N 左腕俯仰、R 重置仿真（发布 `/sim/reset` 并把俯仰归零） |
+| `mock` | 无硬件测试 | X11 物理按键状态（交互终端）/ 标准输入字节回退 | 默认后端；支持多键同时按住（X11 模式）、松手即停、无连发延迟；按键：WASD/QE 移左手柄、IJKL/UO 移右手柄、G/H 切换左/右 clutch、Z/X 切换左/右夹爪、T/V 左腕俯仰（前倾/后仰）、Y/N 右腕俯仰、R 重置仿真（发布 `/sim/reset` 并把俯仰归零） |
 | `openvr` | HTC Vive、Valve Index 等 SteamVR 手柄；Quest/Pico 通过 SteamVR 串流（ALVR / Virtual Desktop / Steam Link / WiVRn） | OpenVR Python 绑定（需 `pip install openvr` + 运行中的 SteamVR） | 读取左右手 `TrackedDeviceClass_Controller` 的 standing universe 位姿、扳机（axis 0）、握持键（`k_EButton_Grip`）；支持别名 `steamvr`/`vive`/`index` |
 | `gamepad` | Xbox / PlayStation / Switch Pro 等 Linux 游戏手柄 | `/dev/input/js*` 内核 joystick API（纯标准库，无额外依赖） | 左右摇杆控制左右臂水平移动（积分成虚拟手柄位姿，与 mock 同样的 clutch 相对映射），十字键上下控制 z，LT/RT 控制夹爪，LB/RB 作为 clutch；支持别名 `joystick`/`evdev`/`js` |
 | `udp` | 自研 App、Quest/Pico 浏览器 WebXR、手机、其他通用数据源 | UDP JSON 数据报（纯标准库） | 默认监听 `0.0.0.0:8765`；发包格式见下文“UDP 协议”；支持别名 `network` |
@@ -234,7 +234,7 @@ policy_node（策略推理节点）──► /right_arm/joint_trajectory + /left
 | `/sim/status`（仿真状态） | `std_msgs/String`（字符串消息，JSON） | 30 Hz | `sim_time`（仿真时间）、`steps`（步数）、`ncon`（接触数）、`reward`（奖励）、`terminated/truncated`（终止/截断）、`success`（成功）、`rtf`（实时倍率）、`reset_count`（重置次数）、`garment`、`domain` 等 |
 | `/sim/observation`（仿真观测向量） | `std_msgs/Float32MultiArray`（浮点数组消息） | 30 Hz | 与 Gym 环境一致的 64 维观测（12 臂关节角 + 12 臂关节速度 + 2 夹爪开度 + 2 夹爪速度 + 6 TCP 位置 + 6 TCP 朝向轴 + 24 衣物关键点坐标） |
 | `/camera/color/image_raw`（相机彩色图像） | `sensor_msgs/Image`（图像消息） | 10 Hz（按控制步数固定节拍） | 头部仿真相机 `head_camera` RGB 图像（`rgb8`，默认 640×480）；装于躯干上方加高支架（世界高度约 1.92 m），向下俯视约 72°，画面完整覆盖抓取和放置区域；可用 `camera_name:=overhead_camera` 切回俯视相机 |
-| `/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`（左右腕部相机图像） | `sensor_msgs/Image`（图像消息） | 同相机帧率 | 挂在模型原有 `left_camera_link`/`right_camera_link` 上的 `left_wrist_camera`/`right_wrist_camera`，`rgb8`，默认 320×240（`wrist_image_width/height`）；`wrist_cameras:=false` 可关闭；帧 `frame_id` 为相机名 |
+| `/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`（左右腕部相机图像） | `sensor_msgs/Image`（图像消息） | 同相机帧率 | 挂在模型原有 `left_camera_link`/`right_camera_link` 上的 `left_wrist_camera`/`right_wrist_camera`，`rgb8`，默认 320×240（`wrist_image_width/height`）；场景使用浅色天空盒背景（`robot.xml` 的 `skybox` texture），黑色夹爪/手指在腕部画面中对比清晰；`wrist_cameras:=false` 可关闭；帧 `frame_id` 为相机名 |
 
 ---
 
@@ -396,7 +396,7 @@ policy_node（策略推理节点）──► /right_arm/joint_trajectory + /left
 | `data_replay_node`（数据回放节点） | 规划/未实现 | 数据集文件（离线读取） | 动作/重置话题 | 回放已录制 episode 验证数据 |
 | `real_robot_node`（真机驱动节点） | 规划/未实现 | `/right_arm/joint_trajectory`、`/left_arm/joint_trajectory`、`/right_gripper/command`、`/left_gripper/command`、重置话题 | `/joint_states`（`right_arm_joint_1..6`、`left_arm_joint_1..6` 等） | 通过 RealMan SDK/通信接口控制真机 RM65-B-V 双臂和夹爪，接口与 `sim_robot_node` 对齐；含安全限位/使能/急停/看门狗 |
 | 真机相机节点（驱动/相机发布） | 规划/未实现 | 真机相机驱动 | `/camera/color/image_raw`、`/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw` | 发布真机头部/左右腕部相机 RGB 图像；也可直接使用相机厂商 ROS 驱动（按需改话题名） |
-| `mock_vr_bridge_node`（模拟 VR 桥接节点） | 已实现（`folding_teleop`，`vr_bridge_node` 的 mock 后端兼容入口） | 终端键盘/标准输入字节 | 与 `vr_bridge_node`（mock 后端）相同：`/vr/left_controller/pose`、`/vr/right_controller/pose`、`/vr/inputs`、`/vr/status`、`/sim/reset`（按 R 键） | 等价于 `vr_bridge_node` + `backend:=mock`，保留旧启动命令；按键：WASD/QE 移右手柄、IJKL/UO 移左手柄、G/H 切换左右 clutch、Z/X 切换左右夹爪、T/V 右腕俯仰、Y/N 左腕俯仰、R 重置 |
+| `mock_vr_bridge_node`（模拟 VR 桥接节点） | 已实现（`folding_teleop`，`vr_bridge_node` 的 mock 后端兼容入口） | 终端键盘/标准输入字节 | 与 `vr_bridge_node`（mock 后端）相同：`/vr/left_controller/pose`、`/vr/right_controller/pose`、`/vr/inputs`、`/vr/status`、`/sim/reset`（按 R 键） | 等价于 `vr_bridge_node` + `backend:=mock`，保留旧启动命令；按键：WASD/QE 移左手柄、IJKL/UO 移右手柄、G/H 切换左/右 clutch、Z/X 切换左/右夹爪、T/V 左腕俯仰、Y/N 右腕俯仰、R 重置 |
 
 ---
 
@@ -496,7 +496,7 @@ ros2 launch folding_teleop policy.launch.py \
 - **工作路径（已脚本化仿真验证）**：ready 竖直 → 抬到 z≈1.30 → 移到外侧旋转点 (x≈0.44, y±0.36, z≈1.25)（避开袋子和腕部相机）→ 绕世界 y 轴 -90° 转水平 → 绕到袋子后方 (x≈0.28,y±0.36) → 收到提手 y 车道 (±0.14) 并降到 z=1.20 → 前伸入洞 → 夹紧 → 抬高 6 cm（触发双臂抬起里程碑）→ 前移到目标 x≈0.45 → 下降放桌 → 张开双爪 → 后退。约 415 步内成功，`success=True`。
 - **成功/奖励**：袋子中心 `|dx|≤0.025, |dy|≤0.030`、高度在静止高度 ±0.015 m、线速度≤0.08 m/s、角速度≤0.8 rad/s、倾角≤0.20 rad、yaw≤0.25 rad、双夹爪松开（闭合度≤0.25），且此前触发“双爪闭合 + 袋子抬离桌面 ≥4.5 cm、倾角≤0.30 rad”的里程碑；奖励 `progress = exp(-0.5*(dxy/0.07)^2)*(0.70+0.20*rest_score+0.10*upright_score)`，`success_bonus=20`，默认 `max_episode_steps=1000`。
 - **随机化**：`randomize` 起点 x∈[0.340,0.360]、y∈[-0.012,0.012]、yaw∈[-0.015,0.015]，目标 x∈[0.430,0.455]、y∈[-0.012,0.012]（距离 ≥7.5 cm）；`domain_randomization` 随机袋子/目标/提手/桌面/地面颜色、光照、头部相机抖动、质量/摩擦、桌面摩擦（每次 reset 重建模型）。
-- **键盘手腕旋转键**：mock 后端新增 `T`/`V`（右腕前倾/后仰）、`Y`/`N`（左腕前倾/后仰），速度 `pitch_speed=1.5 rad/s`（参数在 `vr_bridge.yaml`），按住约 1 秒即可从竖直转到水平；`R` 重置时俯仰归零。mock 在虚拟 VR 跟踪系中生成 `R_vr = R_map^T · R_y(pitch) · R_map` 四元数，`vr_retarget_node` 的 `relative` 模式映射回机器人世界得到 `R_y(pitch)`。
+- **键盘手腕旋转键**：mock 后端新增 `T`/`V`（左腕前倾/后仰）、`Y`/`N`（右腕前倾/后仰），速度 `pitch_speed=1.5 rad/s`（参数在 `vr_bridge.yaml`），按住约 1 秒即可从竖直转到水平；`R` 重置时俯仰归零。键盘布局为左手 `WASD/QE` 控左臂、右手 `IJKL/UO` 控右臂，`G/Z` 左 clutch/夹爪、`H/X` 右 clutch/夹爪。mock 在虚拟 VR 跟踪系中生成 `R_vr = R_map^T · R_y(pitch) · R_map` 四元数，`vr_retarget_node` 的 `relative` 模式映射回机器人世界得到 `R_y(pitch)`。
 - **ROS 桥**：`sim_worker.py --env-type carry` / `sim_robot_node` 参数 `env_type: "carry"`；`carry_sim.yaml` 与 `carry_sim.launch.py`（`max_episode_steps=1000`、三路相机 10 Hz）。`/sim/cloth_state` 与 `/sim/status` 提供 `env_type`、`task`、`progress`、`bag`（`pos/vel/target/distance/dx/dy/dz/tilt/yaw/in_zone/released/gripper_closure/lifted_with_both_arms/score`）。
 - **录制**：`data_recorder_node` 自动写 `task="carry the tote bag to the target zone"`；`lerobot_worker.py` 的 `state_layout=carry` 后 24 维名称为 `bag_pos_*`、`bag_vel_*`、`bag_target_*`、`bag_axis_x_*`、`bag_axis_y_*`、`bag_angvel_*`、`left_handle_pos_*`、`right_handle_pos_*`；校验 shape/names，不允许 folding/carry 混写到同一 `dataset_root`（建议 `datasets/dual_arm_carry`、`repo_id=local/dual_arm_carry`）。
 - **策略**：`policy_node` 从 cloth_state 读取 `task`；64 维 state / 14 维 action 及多相机推理逻辑不变。

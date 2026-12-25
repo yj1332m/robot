@@ -53,6 +53,11 @@
     </default>
   </default>
   <asset>
+    <!-- Light sky background: gives high contrast behind the dark gripper/fingers
+         in the wrist camera views (MuJoCo's default background is black). -->
+    <texture name="skybox" type="skybox" builtin="gradient"
+             rgb1="0.78 0.85 0.92" rgb2="0.90 0.90 0.88"
+             width="512" height="3072" />
     <material name="arm_white" rgba="0.8 0.81 0.82 1" />
     <material name="torso_white" rgba="0.8 0.81 0.82 1" />
     <material name="torso_gray" rgba="0.42 0.43 0.45 1" />

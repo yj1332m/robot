@@ -1,7 +1,7 @@
 # 双机械臂叠衣服 MuJoCo 4 环境
 
 ## 文件
-- `robot.xml`：完整场景（RM65-B-V 双臂 + 桌子 + MuJoCo 4 `flexcomp` 真实布料 T 恤 + 相机：默认躯干上方加高支架上的仿真头部相机 `head_camera`（世界高度约 1.92 m、向下俯视约 72°），以及挂在模型原有左右腕部相机连杆上的 `left_wrist_camera` / `right_wrist_camera`，另保留 `overhead_camera` 俯视相机 + 关键帧 `home`/`ready`）
+- `robot.xml`：完整场景（RM65-B-V 双臂 + 桌子 + MuJoCo 4 `flexcomp` 真实布料 T 恤 + 相机：默认躯干上方加高支架上的仿真头部相机 `head_camera`（世界高度约 1.92 m、向下俯视约 72°），以及挂在模型原有左右腕部相机连杆上的 `left_wrist_camera` / `right_wrist_camera`（场景使用浅色天空盒背景，黑色夹爪/手指在腕部画面中对比清晰），另保留 `overhead_camera` 俯视相机 + 关键帧 `home`/`ready`）
 - `meshes/`：机器人/躯干 STL 网格 + 6 套平铺 2D 布料衣服网格（`tshirt.obj`、`long_sleeve.obj`、`sweatshirt.obj`、`towel.obj`、`pants.obj`、`small_tshirt.obj`，含 UV；由 `tools/generate_garments.py` 生成）
 - `folding_env.py`：Gymnasium 环境 `FoldingEnv`（注册为 `FoldingEnv-v0`；支持多款衣服、域随机化）
 - `carry_env.py`：更简单的双臂协同搬运环境 `CarryEnv`（注册为 `CarryEnv-v0`；一只带左右环形提手（有洞）的刚性手提袋，机械臂把夹爪横过来从提手洞里伸进去夹住提手横杆，双臂一起抬起搬到目标框放下，和 FoldingEnv 共用同一套 14 维动作 / 64 维观测 / 相机 / ROS 录制与策略链路）
@@ -77,11 +77,11 @@ EOF
 ros2 launch folding_sim carry_sim.launch.py publish_camera:=true show_viewer:=true
 # 或 ros2 launch folding_sim sim.launch.py env_type:=carry max_episode_steps:=1000
 ```
-键盘操作（mock 后端新增手腕俯仰键：右腕 `T` 前倾/`V` 后仰，左腕 `Y` 前倾/`N` 后仰，按住约 1 秒从竖直转到水平；`R` 会把手腕俯仰也归零）：
-1. `G`、`H` 分别按下左右 clutch；
-2. 同时 `Q+U` 把两臂抬高约 15 cm；同时 `W+I` 向前、`D+J` 向两侧外移到安全旋转位置（约 x=0.44、y=±0.36、z≈1.25）；
+键盘操作（左手 WASD/QE 控左臂，右手 IJKL/UO 控右臂；手腕俯仰：左腕 `T` 前倾/`V` 后仰，右腕 `Y` 前倾/`N` 后仰，按住约 1 秒从竖直转到水平；`R` 会把手腕俯仰也归零）：
+1. `G`（左）、`H`（右）分别按下左右 clutch；
+2. 同时 `Q+U` 把两臂抬高约 15 cm；同时 `W+I` 向前、`A+L` 向两侧外移到安全旋转位置（约 x=0.44、y=±0.36、z≈1.25）；
 3. 同时按住 `T+Y` 约 1 秒，让两只夹爪前倾到水平朝前（手指朝 +x，上下张开）；
-4. 同时 `S+K` 往回到袋子后方（x≈0.28）、`A+L` 向中间收回到提手所在 y≈±0.14、`E+O` 降到横杆高度 z≈1.20；
+4. 同时 `S+K` 往回到袋子后方（x≈0.28）、`D+J` 向中间收回到提手所在 y≈±0.14、`E+O` 降到横杆高度 z≈1.20；
 5. 同时 `W+I` 向前约 10 cm，使两根手指分别从提手洞里伸过去（下指穿过洞、横杆在两指之间），按 `Z`/`X` 闭合双爪夹紧；
 6. 同时 `Q+U` 抬起约 6 cm，`W+I` 向前约 10 cm 到目标框，`E+O` 放下，`Z`/`X` 张开双爪，`S+K` 后退离开；`/sim/status` 的 `success` 变 true（`/sim/cloth_state` 的 `bag` 字段显示位置/目标偏差/倾角/是否在框内/是否松开/`lifted_with_both_arms`）。`R` 重置（会松开 clutch 并把手腕俯仰归零）。
 VR 模式则双手各握一个手柄，像真实搬手提袋一样：把双手转到水平、伸进提手洞夹住、一起抬起搬走；`orientation_mode: relative` 会跟随手柄转向。
@@ -188,12 +188,12 @@ ros2 run folding_teleop vr_bridge_node --ros-args \
 
 | 按键 | 作用 |
 |---|---|
-| 右手柄：`W`/`S` 前/后(+x/-x)、`A`/`D` 左/右(+y/-y)、`Q`/`E` 上/下(+z/-z) | 移动右手柄（相对当前 clutch 参考） |
-| 左手柄：`I`/`K` 前/后、`J`/`L` 左/右、`U`/`O` 上/下 | 移动左手柄 |
-| `G` / `H` | 切换右 / 左 clutch（握持键，按下后才能跟随；再按一次松开） |
-| `Z` / `X` | 切换右 / 左夹爪（闭 ↔ 开，对应 trigger 1/0） |
-| `T` / `V` | 右腕俯仰：`T` 前倾（从朝下转为水平朝前），`V` 后仰回正（1.5 rad/s，按住生效） |
-| `Y` / `N` | 左腕俯仰：`Y` 前倾，`N` 后仰回正 |
+| 左手柄：`W`/`S` 前/后(+x/-x)、`A`/`D` 左/右(+y/-y)、`Q`/`E` 上/下(+z/-z) | 移动左手柄（相对当前 clutch 参考） |
+| 右手柄：`I`/`K` 前/后、`J`/`L` 左/右、`U`/`O` 上/下 | 移动右手柄 |
+| `G` / `H` | 切换左 / 右 clutch（握持键，按下后才能跟随；再按一次松开） |
+| `Z` / `X` | 切换左 / 右夹爪（闭 ↔ 开，对应 trigger 1/0） |
+| `T` / `V` | 左腕俯仰：`T` 前倾（从朝下转为水平朝前），`V` 后仰回正（1.5 rad/s，按住生效） |
+| `Y` / `N` | 右腕俯仰：`Y` 前倾，`N` 后仰回正 |
 | `R` | 发布 `/sim/reset` 重置仿真、松开 clutch 并把手腕俯仰归零 |
 | `Ctrl+C`（或关闭 stdin） | 退出 |
 
