@@ -118,6 +118,8 @@ ros2 launch folding_teleop vr_bridge.launch.py backend:=udp
 |---|---|
 | `G` | 切换右 clutch（握持键：按下才跟随，再按一次松开） |
 | `H` | 切换左 clutch |
+| `T` / `V` | 右腕俯仰：`T` 前倾（从朝下转到水平朝前），`V` 后仰回正（按住 1.5 rad/s） |
+| `Y` / `N` | 左腕俯仰：`Y` 前倾，`N` 后仰回正 |
 | `W` / `S` | 右手柄 前 / 后（机器人 +x / -x） |
 | `A` / `D` | 右手柄 左 / 右（+y / -y） |
 | `Q` / `E` | 右手柄 上 / 下（+z / -z） |
@@ -126,7 +128,7 @@ ros2 launch folding_teleop vr_bridge.launch.py backend:=udp
 | `U` / `O` | 左手柄 上 / 下 |
 | `Z` | 切换右夹爪（闭合 ↔ 张开） |
 | `X` | 切换左夹爪 |
-| `R` | 重置仿真（`/sim/reset`）并松开 clutch |
+| `R` | 重置仿真（`/sim/reset`）、松开 clutch 并把手腕俯仰归零 |
 | `Ctrl+C` | 退出 |
 
 ### gamepad 后端默认按键说明
@@ -231,11 +233,11 @@ ros2 launch folding_teleop data_recorder.launch.py
 
 ---
 
-## 双臂协同搬箱子（CarryEnv，替代叠衣服；终端 1 换启动命令即可）
+## 双臂协同搬手提袋（CarryEnv，替代叠衣服；终端 1 换启动命令即可）
 
-叠衣服任务太难时可以先跑双臂协同搬箱子：桌上有一只带左右提手的刚性箱子，两只夹爪要**同时**各夹住一个提手，一起把箱子抬起来搬到前方目标框内放下。动作/观测仍是 14 维 / 64 维，终端 2（VR/键盘桥）、3（retarget）、4/5（机械臂控制器）和终端 6（录制）/策略节点都不用改。
+叠衣服任务太难时可以先跑双臂协同搬手提袋：桌上有一只带左右环形提手（有洞）的手提袋，两只夹爪需要**横过来（水平朝前、上下张开）**，从机器人一侧伸进提手洞夹住提手横杆，一起把袋子抬起来搬到前方目标框内放下。动作/观测仍是 14 维 / 64 维，终端 2（VR/键盘桥）、3（retarget）、4/5（机械臂控制器）和终端 6（录制）/策略节点都不用改。
 
-1. **终端 1 换成搬运环境**：
+1. **终端 1 换成手提袋环境**：
    ```bash
    cd ~/桌面/robot/ros2_ws
    source /opt/ros/humble/setup.bash
@@ -243,14 +245,21 @@ ros2 launch folding_teleop data_recorder.launch.py
    ros2 launch folding_sim carry_sim.launch.py \
      publish_camera:=true show_viewer:=true
    ```
-   （等价于 `sim.launch.py env_type:=carry max_episode_steps:=800`；窗口仍显示头部相机，左右腕部 rqt 窗口照旧，三路相机 10 Hz。）
-2. **操作**：`G` 按右 clutch、`H` 按左 clutch；把两只夹爪对准提手（默认 ready 已在提手正上方，只需同时按 `E+O` 下降），按 `Z`/`X` 同时闭合双爪夹住提手；同时按 `Q+U` 抬起箱子，同时按 `W+I` 向前移动约 12 cm 到目标框上方，按 `E+O` 放下，按 `Z`/`X` 张开双爪，再按 `Q+U` 抬起手臂离开；`/sim/status` 的 `success` 会变 true（`/sim/cloth_state` 的 `box` 字段显示位置/目标偏差/倾角/是否夹稳/是否在框内/是否松开/是否完成双臂抬起里程碑）。`R` 重置并重新随机位置。
+   （等价于 `sim.launch.py env_type:=carry max_episode_steps:=1000`；窗口显示头部相机，左右腕部 rqt 窗口照旧。）
+2. **键盘操作步骤**（`G`/`H` 分别按左右 clutch；`T/V` 右腕前倾/后仰，`Y/N` 左腕前倾/后仰；`Z`/`X` 左右夹爪；`R` 重置并回正手腕）：
+   - 同时 `Q+U` 把两臂抬高约 15 cm；同时 `W+I` 向前、`D+J` 向两侧外移到安全旋转位置（约 x≈0.44、y≈±0.36、z≈1.25，避开袋子和腕部相机）；
+   - 同时按住 `T+Y` 约 1 秒，让两只夹爪前倾到**水平朝前**（上下张开）；
+   - 同时 `S+K` 退回到袋子后方（x≈0.28）、`A+L` 向中间收回到 y≈±0.14、`E+O` 降到提手横杆高度 z≈1.20；
+   - 同时 `W+I` 向前约 10 cm，让下指从提手洞里穿过去、横杆位于上下两指之间；按 `Z`/`X` 闭合双爪夹紧提手横杆；
+   - 同时 `Q+U` 抬起约 6 cm，`W+I` 向前约 10 cm 到目标框，`E+O` 放下，`Z`/`X` 张开双爪，`S+K` 后退离开；
+   - `/sim/status` 的 `success` 变 true（`/sim/cloth_state` 的 `bag` 字段显示位置/目标偏差/倾角/是否在框内/是否松开/`lifted_with_both_arms`）。
+   - VR 模式：双手握住手柄，像搬真实手提袋一样把双手转到水平伸入提手洞夹住，再一起抬起搬走（`orientation_mode: relative` 跟随手柄转向）。
 3. **录制搬运数据**：终端 6 用独立数据集目录（不要与叠衣服混用）：
    ```bash
    ros2 launch folding_teleop data_recorder.launch.py \
      dataset_root:=datasets/dual_arm_carry repo_id:=local/dual_arm_carry
    ```
-   任务字符串自动为 `carry the box to the target zone`；特征仍是三路相机 `observation.images.head/left_wrist/right_wrist` + `observation.state`(64, 后 24 维为箱子位置/速度/目标/朝向轴/角速度/左右提手位置) + `action`(14)。
+   任务字符串自动为 `carry the tote bag to the target zone`；特征仍是三路相机 `observation.images.head/left_wrist/right_wrist` + `observation.state`(64, 后 24 维为袋子位置/速度/目标/朝向轴/角速度/左右提手位置) + `action`(14)。
 4. **训练/推理**：训练把 `--dataset.root` 指向 `datasets/dual_arm_carry`、`--dataset.repo_id=local/dual_arm_carry`；推理时确保终端 1 是 carry 仿真 + `policy.launch.py checkpoint:=...` 即可（`task` 自动从仿真读取）。
 
 ---

@@ -3,7 +3,7 @@ sim_robot_node:
     model: ""                    # empty -> ~/桌面/robot/robot.xml (auto-detected)
     control_rate: 30.0           # Hz (env control step)
     frame_skip: 0                # 0 -> auto from control_rate and model timestep
-    max_episode_steps: 800       # 27 s at 30 Hz; enough to carry both blocks
+    max_episode_steps: 1000      # 34 s at 30 Hz; enough to rotate, carry and place the bag
     obs_mode: "state"            # carry env uses the same 64-dim state layout
     env_type: "carry"            # folding (cloth) | carry (dual-arm rigid blocks)
     randomize: true              # randomize block start/target positions & yaw

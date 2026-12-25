@@ -7,7 +7,9 @@ Same key bindings as the original ``mock_vr_bridge_node``:
                        U/O = up/down (+z/-z)
     G = toggle right clutch (grip button),  H = toggle left clutch
     Z = toggle right gripper (closed/open), X = toggle left gripper
-    R = publish /sim/reset and release both clutches
+    T/V = pitch right wrist forward (horizontal) / back (vertical)
+    Y/N = pitch left  wrist forward (horizontal) / back (vertical)
+    R = publish /sim/reset, release both clutches and zero wrist pitch
     Ctrl+C / Ctrl-D / closed stdin = quit
 
 Keyboard source
@@ -29,7 +31,7 @@ from typing import Any, Optional
 
 import numpy as np
 
-from .base import ControllerState, VrBackend, VrState, orthonormalize_3x3
+from .base import ControllerState, VrBackend, VrState, matrix_to_quaternion, orthonormalize_3x3
 
 # Robot-frame directions for each movement key.
 RIGHT_KEYS = {
@@ -49,12 +51,21 @@ LEFT_KEYS = {
     "o": np.array([0.0, 0.0, -1.0]),
 }
 
+# Wrist pitch keys: (arm, sign) with sign=-1 tilting the gripper forward
+# (from pointing down at ready toward horizontal +x), +1 tilting back.
+ROT_KEYS = {
+    "t": ("right", -1.0),
+    "v": ("right", 1.0),
+    "y": ("left", -1.0),
+    "n": ("left", 1.0),
+}
+
 
 
 class _X11Keyboard:
     """Poll which keys are physically held using X11 XQueryKeymap (no extra deps)."""
 
-    CHARS = "wasdqeijkluoghzxr"
+    CHARS = "wasdqeijkluoghzxrtyvn"
 
     def __init__(self) -> None:
         import ctypes
@@ -113,6 +124,7 @@ class MockBackend(VrBackend):
     description = "Keyboard mock backend (no hardware; for testing the teleop chain)"
     PARAMS = {
         "move_speed": (0.12, "m/s while a movement key is held"),
+        "pitch_speed": (1.5, "rad/s while a wrist pitch key (T/V/Y/N) is held"),
         "key_hold_time": (0.10, "s each key event keeps moving (stdin fallback only)"),
         "keyboard_source": ("auto", "keyboard input source: auto | x11 | stdin"),
         "vr_to_robot_matrix": (
@@ -124,9 +136,12 @@ class MockBackend(VrBackend):
     def __init__(self, params: dict[str, Any], logger, reset_callback=None) -> None:
         super().__init__(params, logger, reset_callback)
         self._move_speed = max(0.0, float(params["move_speed"]))
+        self._pitch_speed = max(0.0, float(params.get("pitch_speed", 1.5)))
         self._key_hold_time = max(0.0, float(params["key_hold_time"]))
         R_map = orthonormalize_3x3(params["vr_to_robot_matrix"])
+        self._R_map = R_map
         self._R_map_inv = R_map.T  # orthonormal -> inverse = transpose
+        self._pitch = {"right": 0.0, "left": 0.0}
 
         self._vr_pos = {
             "right": np.zeros(3, dtype=np.float64),
@@ -178,11 +193,11 @@ class MockBackend(VrBackend):
                 self._fd = None
 
         self.logger.info(
-            "mock backend ready (speed=%.2f m/s, keyboard=%s)\n"
-            "  right arm: W/S 前后(+x/-x)  A/D 左右(+y/-y)  Q/E 上下(+z/-z)   G 切换右clutch\n"
-            "  left  arm: I/K 前后(+x/-x)  J/L 左右(+y/-y)  U/O 上下(+z/-z)   H 切换左clutch\n"
-            "  Z 切换右夹爪(闭/开)   X 切换左夹爪   R 重置仿真   Ctrl+C 退出"
-            % (self._move_speed, self._keyboard_source)
+            "mock backend ready (speed=%.2f m/s, pitch=%.2f rad/s, keyboard=%s)\n"
+            "  right arm: W/S 前后(+x/-x)  A/D 左右(+y/-y)  Q/E 上下(+z/-z)   G 切换右clutch   T/V 右腕前倾/后仰\n"
+            "  left  arm: I/K 前后(+x/-x)  J/L 左右(+y/-y)  U/O 上下(+z/-z)   H 切换左clutch   Y/N 左腕前倾/后仰\n"
+            "  Z 切换右夹爪(闭/开)   X 切换左夹爪   R 重置仿真(回正手腕)   Ctrl+C 退出"
+            % (self._move_speed, self._pitch_speed, self._keyboard_source)
         )
         if self._keyboard_source == "x11":
             self.logger.info(
@@ -228,7 +243,7 @@ class MockBackend(VrBackend):
         if ch == "\x04":  # Ctrl-D
             self._exit_requested = True
             return
-        if ch in RIGHT_KEYS or ch in LEFT_KEYS:
+        if ch in RIGHT_KEYS or ch in LEFT_KEYS or ch in ROT_KEYS:
             self._key_active[ch] = now
         elif ch == "g":
             self._grip["right"] = not self._grip["right"]
@@ -250,8 +265,9 @@ class MockBackend(VrBackend):
             self._grip = {"right": False, "left": False}
             self._key_active.clear()
             self._vr_pos = {"right": np.zeros(3), "left": np.zeros(3)}
+            self._pitch = {"right": 0.0, "left": 0.0}
             self.request_reset("reset")
-            self.logger.info("published /sim/reset; clutches released")
+            self.logger.info("published /sim/reset; clutches released, wrist pitch reset")
 
     def _poll_x11(self) -> tuple[set[str], set[str]]:
         """Return (keys_being_held, newly_pressed_keys) from X11 keymap."""
@@ -260,7 +276,7 @@ class MockBackend(VrBackend):
         newly = down - self._x11_prev_down
         self._x11_prev_down = down
         for ch in sorted(newly):
-            if ch in RIGHT_KEYS or ch in LEFT_KEYS:
+            if ch in RIGHT_KEYS or ch in LEFT_KEYS or ch in ROT_KEYS:
                 continue
             self._handle_key(ch)
         return down, newly
@@ -292,11 +308,24 @@ class MockBackend(VrBackend):
                 d_vr = self._R_map_inv @ (d_robot * self._move_speed * dt)
                 self._vr_pos[arm] = self._vr_pos[arm] + d_vr
 
+        # Apply held wrist-pitch keys (robot-frame rotation about +y).
+        for ch, (arm, sign) in ROT_KEYS.items():
+            if ch in held_keys:
+                self._pitch[arm] = float(
+                    np.clip(self._pitch[arm] + sign * self._pitch_speed * dt, -1.65, 1.65)
+                )
+
         state = VrState(tracking=True, connected=True, info={"mock": True})
         for arm in ("left", "right"):
+            # Map the robot-frame pitch rotation into the virtual VR tracking
+            # frame; vr_retarget_node maps it back to robot world via R_map.
+            a = self._pitch[arm]
+            c, s_p = float(np.cos(a)), float(np.sin(a))
+            R_robot = np.array([[c, 0.0, s_p], [0.0, 1.0, 0.0], [-s_p, 0.0, c]], dtype=np.float64)
+            R_vr = self._R_map.T @ R_robot @ self._R_map
             ctrl = ControllerState(
                 position=self._vr_pos[arm].copy(),
-                orientation=np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64),
+                orientation=matrix_to_quaternion(R_vr),
                 trigger=1.0 if self._gripper_closed[arm] else 0.0,
                 grip=bool(self._grip[arm]),
                 valid=True,

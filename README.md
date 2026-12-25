@@ -4,7 +4,7 @@
 - `robot.xml`：完整场景（RM65-B-V 双臂 + 桌子 + MuJoCo 4 `flexcomp` 真实布料 T 恤 + 相机：默认躯干上方加高支架上的仿真头部相机 `head_camera`（世界高度约 1.92 m、向下俯视约 72°），以及挂在模型原有左右腕部相机连杆上的 `left_wrist_camera` / `right_wrist_camera`，另保留 `overhead_camera` 俯视相机 + 关键帧 `home`/`ready`）
 - `meshes/`：机器人/躯干 STL 网格 + 6 套平铺 2D 布料衣服网格（`tshirt.obj`、`long_sleeve.obj`、`sweatshirt.obj`、`towel.obj`、`pants.obj`、`small_tshirt.obj`，含 UV；由 `tools/generate_garments.py` 生成）
 - `folding_env.py`：Gymnasium 环境 `FoldingEnv`（注册为 `FoldingEnv-v0`；支持多款衣服、域随机化）
-- `carry_env.py`：更简单的双臂协同搬运环境 `CarryEnv`（注册为 `CarryEnv-v0`；一只带左右提手的刚性箱子，需要两只夹爪各抓一个提手一起抬起、搬到目标框放下，和 FoldingEnv 共用同一套 14 维动作 / 64 维观测 / 相机 / ROS 录制与策略链路）
+- `carry_env.py`：更简单的双臂协同搬运环境 `CarryEnv`（注册为 `CarryEnv-v0`；一只带左右环形提手（有洞）的刚性手提袋，机械臂把夹爪横过来从提手洞里伸进去夹住提手横杆，双臂一起抬起搬到目标框放下，和 FoldingEnv 共用同一套 14 维动作 / 64 维观测 / 相机 / ROS 录制与策略链路）
 - `tools/generate_garments.py`：生成衣服 2D 网格（OBJ+UV）的脚本
 - `ros2_ws/`：ROS 2（Humble）工作区，`folding_sim` 包提供 `sim_robot_node` 仿真桥
 - `.venv-mujoco4/`：Python 3.12 虚拟环境（`mujoco==4.2.0`, `gymnasium==1.4.0`, `numpy`）
@@ -42,52 +42,58 @@ EOF
 > 折叠成功判定与奖励为基线设计，可按训练需求在 `SUCCESS_GROUPS` / 构造参数中修改。
 
 
-## 双臂搬东西环境（`CarryEnv`，双臂协同搬箱子）
+## 双臂搬东西环境（`CarryEnv`，双臂协同搬手提袋）
 
-叠衣服布料自由度太高、操作难度大；`CarryEnv` 是同一台 RM65 双臂机器人上的更简单任务，并且真正需要**双臂协同**：桌上有一只刚性箱子（约 12×28×7 cm，`carry_box`），箱子左右上沿各有一个竖直提手凸棱（约 2.6×7×5 cm，`carry_box_handle_left/right_geom`，位置 y=±0.14 m，正好在 ready 姿态左右夹爪下方附近）。两只平行夹爪从上方各夹住一个提手，一起把箱子抬离桌面，搬到前方同色目标框内放下并松开。单臂只能夹住一侧提手，箱子会倾斜/滑落，无法完成任务。
+叠衣服布料自由度太高、操作难度大；`CarryEnv` 是同一台 RM65 双臂机器人上的更简单任务，并且真正需要**双臂协同**：桌上有一只刚性手提袋（约 9×34×12 cm，`carry_bag`），袋子顶部左右各有一个竖直的环形提手（`carry_bag_handle_left/right_*_geom`），提手环所在平面面向机器人（洞沿 x 方向贯穿）：提手顶部是 2×9×2.5 cm 的横杆（中心 y=±0.14 m、z=1.20 m），两侧立柱厚 1.2 cm，中间形成一个宽 6.6 cm、高 4.75 cm 的洞。两只夹爪需要**旋转成水平朝前**（夹爪 z 轴指向 +x，两指上下张开），从机器人一侧向前伸进提手洞：下指从横杆下方穿过洞、上指在横杆上方，然后竖直闭合夹住横杆；下指直接托住袋子重量，双臂一起把袋子抬离桌面，搬到前方目标框内放下、张开双爪并退开。
 
-- **模型**：复用 `robot.xml` 的双臂、桌子、三路相机和 `ready` 关键帧；加载时移除布料 `flexcomp`，注入箱体（`carry_box`，带 `freejoint`）、两个提手凸棱和 4 条边框 geom 组成的目标框（`target_box_*`，纯视觉、无碰撞）。
-- **夹爪配合**：ready 姿态夹爪张开约 6.9 cm、闭合方向世界 x；提手沿 x 厚度 2.6 cm、沿 y 长 7 cm、高 5 cm，夹爪下降后沿 x 方向夹住提手（闭合度约 0.63，夹持力约 30 N/指），不需要旋转手腕（键盘 mock 也能操作）。
+- **模型**：复用 `robot.xml` 的双臂、桌子、三路相机和 `ready` 关键帧；加载时移除布料 `flexcomp`，注入袋体（`carry_bag`，带 `freejoint`，默认质量 0.25 kg）+ 左右提手环（各 1 根横杆 + 2 根立柱）+ 袋口深色开口视觉 geom + 目标框边框 `target_bag_*`（纯视觉无碰撞）。
+- **夹爪/提手配合**：ready 夹爪张开约 6.9 cm（沿 x）；水平朝前时两指沿 z 上下张开约 6.9 cm，指垫宽 3.2 cm（沿 y）、长 8.4 cm（沿 x），可穿过提手洞（洞宽 6.6 cm、高 4.75 cm）；夹住 2.5 cm 高的横杆时闭合度约 0.65。提手/袋体 contact 用 `solref="0.001 1"`，下指从下方支撑，搬起和移动时夹持很稳。
 - **动作**：与 `FoldingEnv` 完全一致：`Box(-1, 1, (14,))` = 右臂 6 关节 + 左臂 6 关节（按限位归一化位置目标）+ 右/左夹爪（-1 全开、+1 全闭）。
-- **观测**：与 `FoldingEnv` 同为 64 维（前 40 维一致：12 臂关节角 + 12 关节速度 + 2 夹爪开度 + 2 夹爪速度 + 6 TCP 位置 + 6 TCP 朝向轴）；后 24 维（8×3）为箱子任务点：
-  - 0 箱子中心位置 xyz
-  - 1 箱子线速度 xyz
-  - 2 目标框中心 xyz（静止高度）
-  - 3 箱子本地 x 轴（世界系）
-  - 4 箱子本地 y 轴（世界系）
-  - 5 箱子角速度 xyz
-  - 6 左提手中心 xyz
-  - 7 右提手中心 xyz
-- **默认布局**：箱子中心 starts (0.28, 0)，目标框中心 (0.40, 0)；箱子移动 12 cm 前进，两只夹爪从 ready 直接下降 4.4 cm 即可夹住提手。
-- **成功条件**：箱子中心 x 误差 ≤ 2.5 cm、y 误差 ≤ 3.0 cm、高度贴近桌面（±1.5 cm）、线速度 ≤ 0.08 m/s、角速度 ≤ 0.8 rad/s、倾角 ≤ 0.20 rad、yaw ≤ 0.25 rad、两个夹爪都已松开（闭合度 ≤ 0.25），**并且此前必须出现“双爪闭合 + 箱子被抬离桌面 ≥ 4.5 cm 且基本水平”的里程碑**（防止单臂拖拽作弊）。
-- **奖励**：势能塑形。`xy_score = exp(-0.5*(d_xy/0.07)^2)`；`rest_score`/`upright_score` 分别按高度和倾角的高斯函数；`progress = xy_score * (0.70 + 0.20*rest_score + 0.10*upright_score)`；`reward = progress_scale * (progress - prev) - action_penalty - time_penalty`，成功再给 `success_bonus`（默认 20）；`max_episode_steps` 默认 800。
+- **观测**：与 `FoldingEnv` 同为 64 维（前 40 维一致）；后 24 维（8×3）为任务点：
+  - 0 袋子中心位置 xyz
+  - 1 袋子线速度 xyz
+  - 2 目标框中心 xyz
+  - 3 袋子本地 x 轴（世界系）
+  - 4 袋子本地 y 轴（世界系）
+  - 5 袋子角速度 xyz
+  - 6 左提手横杆中心 xyz
+  - 7 右提手横杆中心 xyz
+- **默认布局**：袋子中心 (0.35, 0)，目标框中心 (0.45, 0)；夹爪插入时 TCP 目标 x=袋子 x+0.026（两指垫完全包裹横杆），z=1.20（横杆中心），y=±0.14。水平姿态在臂展后方受限，需要先把手臂移到**外侧安全旋转点**（约 x=0.44, y=±0.36, z=1.25）再转手腕，避免碰到提手和腕部相机；已用脚本化 IK/仿真验证完整路径：抬起→移外侧→水平旋转→绕到袋子后方→前伸入洞→夹紧→抬起→前移 10 cm→放下→松开→后退，全程成功且袋子不被碰倒。
+- **成功条件**：袋子中心 `|dx|≤0.025, |dy|≤0.030`、高度在静止高度 ±0.015 m、线速度≤0.08 m/s、角速度≤0.8 rad/s、倾角≤0.20 rad、yaw≤0.25 rad、双夹爪松开（闭合度≤0.25），**且此前必须触发“双爪闭合且袋子被抬离桌面 ≥4.5 cm、倾角≤0.30 rad”的里程碑**（防止单臂拖拽）时 `success=True`。
+- **奖励**：势能塑形。`xy_score = exp(-0.5*(dxy/0.07)^2)`；`progress = xy_score*(0.70 + 0.20*rest_score + 0.10*upright_score)`；成功额外 `success_bonus=20`；默认 `max_episode_steps=1000`。
 - **随机化**：
-  - `randomize=True`：箱子起点 x∈[0.268,0.292]、y∈[-0.015,0.015]、yaw∈[-0.03,0.03]；目标框 x∈[0.385,0.415]、y∈[-0.015,0.015]，起终点距离 ≥ 8.5 cm。
-  - `domain_randomization=True`：随机箱子/目标框/提手/桌面/地面颜色、灯光方向与强度、头部相机轻微抖动、箱子质量（0.30–0.70 kg）与摩擦、桌面摩擦；每次 reset 重建模型（约 50–100 ms）。
-- **重置选项**：`env.reset(options={"randomize": bool, "domain_randomization": bool, "box_start": [x, y], "box_target": [x, y], "box_yaw": float})`（显式位置只在 `randomize=False` 时生效）。
+  - `randomize=True`：袋子起点 x∈[0.340,0.360]、y∈[-0.012,0.012]、yaw∈[-0.015,0.015]；目标框 x∈[0.430,0.455]、y∈[-0.012,0.012]（起终点距离 ≥7.5 cm）。
+  - `domain_randomization=True`：随机袋子/目标框/提手/桌面/地面颜色、灯光方向与强度、头部相机轻微抖动、袋子质量（0.15–0.40 kg）与摩擦、桌面摩擦；每次 reset 重建模型（约 50–100 ms）。
+- **重置选项**：`env.reset(options={"randomize": bool, "domain_randomization": bool, "bag_start": [x, y], "bag_target": [x, y], "bag_yaw": float})`（显式位置只在 `randomize=False` 时生效）。
 
 自检：
 ```bash
 .venv-mujoco4/bin/python carry_env.py
 ```
 
-### 在 ROS 仿真/遥操作/录制中运行搬箱子环境
+### 在 ROS 仿真/遥操作/录制中运行搬手提袋环境
 ```bash
-# 仿真桥使用搬箱子环境（新配置：env_type=carry、max_episode_steps=800）
+# 仿真桥使用手提袋环境（env_type=carry、max_episode_steps=1000）
 ros2 launch folding_sim carry_sim.launch.py publish_camera:=true show_viewer:=true
-# 或沿用 sim.launch.py 覆盖参数：
-ros2 launch folding_sim sim.launch.py env_type:=carry max_episode_steps:=800
+# 或 ros2 launch folding_sim sim.launch.py env_type:=carry max_episode_steps:=1000
 ```
-键盘操作步骤：`G` 按右 clutch、`H` 按左 clutch；同时按 `E+O`（双下）下降夹住两个提手，`Z`/`X` 关双爪；同时按 `Q+U` 抬起箱子，`W+I` 一起向前搬到目标框上方，`E+O` 放下，`Z`/`X` 张开双爪，`W+I`/`Q+U` 移开机械臂；`/sim/status` 的 `success` 会变为 true。VR 模式则双手各握住一个手柄一起移动即可。
+键盘操作（mock 后端新增手腕俯仰键：右腕 `T` 前倾/`V` 后仰，左腕 `Y` 前倾/`N` 后仰，按住约 1 秒从竖直转到水平；`R` 会把手腕俯仰也归零）：
+1. `G`、`H` 分别按下左右 clutch；
+2. 同时 `Q+U` 把两臂抬高约 15 cm；同时 `W+I` 向前、`D+J` 向两侧外移到安全旋转位置（约 x=0.44、y=±0.36、z≈1.25）；
+3. 同时按住 `T+Y` 约 1 秒，让两只夹爪前倾到水平朝前（手指朝 +x，上下张开）；
+4. 同时 `S+K` 往回到袋子后方（x≈0.28）、`A+L` 向中间收回到提手所在 y≈±0.14、`E+O` 降到横杆高度 z≈1.20；
+5. 同时 `W+I` 向前约 10 cm，使两根手指分别从提手洞里伸过去（下指穿过洞、横杆在两指之间），按 `Z`/`X` 闭合双爪夹紧；
+6. 同时 `Q+U` 抬起约 6 cm，`W+I` 向前约 10 cm 到目标框，`E+O` 放下，`Z`/`X` 张开双爪，`S+K` 后退离开；`/sim/status` 的 `success` 变 true（`/sim/cloth_state` 的 `bag` 字段显示位置/目标偏差/倾角/是否在框内/是否松开/`lifted_with_both_arms`）。`R` 重置（会松开 clutch 并把手腕俯仰归零）。
+VR 模式则双手各握一个手柄，像真实搬手提袋一样：把双手转到水平、伸进提手洞夹住、一起抬起搬走；`orientation_mode: relative` 会跟随手柄转向。
 
 录制搬运数据请用独立数据集目录（不要与叠衣服混用）：
 ```bash
 ros2 launch folding_teleop data_recorder.launch.py \
   dataset_root:=datasets/dual_arm_carry repo_id:=local/dual_arm_carry
 # 任务字符串自动从 /sim/cloth_state 的 task 字段读取：
-# "carry the box to the target zone"
+# "carry the tote bag to the target zone"
 ```
-数据集 `observation.state` 的后 24 维名字会按 `state_layout=carry` 记录为 `box_pos_x/y/z`、`box_vel_*`、`box_target_*`、`box_axis_x_*`、`box_axis_y_*`、`box_angvel_*`、`left_handle_pos_*`、`right_handle_pos_*`；录制 worker 会自动校验不同任务布局不能 resume 到同一数据集目录。训练时把 `--dataset.root` 换成 `datasets/dual_arm_carry`、`--dataset.repo_id=local/dual_arm_carry` 即可（其余命令同下方训练一节）；策略推理同样直接 `policy.launch.py checkpoint:=...` 即可。
+数据集 `observation.state` 的后 24 维名字会按 `state_layout=carry` 记录为 `bag_pos_*`、`bag_vel_*`、`bag_target_*`、`bag_axis_x_*`、`bag_axis_y_*`、`bag_angvel_*`、`left_handle_pos_*`、`right_handle_pos_*`；录制 worker 会自动校验不同任务布局不能 resume 到同一数据集目录。训练时把 `--dataset.root` 换成 `datasets/dual_arm_carry`、`--dataset.repo_id=local/dual_arm_carry` 即可（其余命令同下方训练一节）；策略推理同样直接 `policy.launch.py checkpoint:=...` 即可。
 
 ---
 
@@ -186,7 +192,9 @@ ros2 run folding_teleop vr_bridge_node --ros-args \
 | 左手柄：`I`/`K` 前/后、`J`/`L` 左/右、`U`/`O` 上/下 | 移动左手柄 |
 | `G` / `H` | 切换右 / 左 clutch（握持键，按下后才能跟随；再按一次松开） |
 | `Z` / `X` | 切换右 / 左夹爪（闭 ↔ 开，对应 trigger 1/0） |
-| `R` | 发布 `/sim/reset` 重置仿真并松开 clutch |
+| `T` / `V` | 右腕俯仰：`T` 前倾（从朝下转为水平朝前），`V` 后仰回正（1.5 rad/s，按住生效） |
+| `Y` / `N` | 左腕俯仰：`Y` 前倾，`N` 后仰回正 |
+| `R` | 发布 `/sim/reset` 重置仿真、松开 clutch 并把手腕俯仰归零 |
 | `Ctrl+C`（或关闭 stdin） | 退出 |
 
 ### 机械臂执行节点（`folding_control/arm_controller_node`）

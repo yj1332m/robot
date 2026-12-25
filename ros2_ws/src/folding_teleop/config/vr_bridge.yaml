@@ -17,6 +17,7 @@ vr_bridge_node:
 
     # ---------------- mock backend ----------------
     move_speed: 0.12            # m/s while a movement key is held
+    pitch_speed: 1.5            # rad/s while wrist pitch keys T/V (right) or Y/N (left) are held
     key_hold_time: 0.10         # s each key event keeps moving (stdin fallback only)
     keyboard_source: "auto"     # auto | x11 (multi-key + no repeat delay) | stdin
     # VR tracking -> robot world rotation (must match vr_retarget_node)

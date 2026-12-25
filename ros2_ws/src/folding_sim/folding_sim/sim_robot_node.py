@@ -708,7 +708,7 @@ class SimRobotNode(Node):
             "env_type": info.get("env_type", self._env_type),
             "task": info.get("task"),
             "objects": info.get("objects"),
-            "box": info.get("box"),
+            "bag": info.get("bag"),
             "sim_time": info.get("sim_time"),
             "steps": self._step_count,
         }
@@ -736,7 +736,7 @@ class SimRobotNode(Node):
             "env_type": info.get("env_type", self._env_type),
             "task": info.get("task"),
             "progress": info.get("progress", info.get("fold_progress")),
-            "box": info.get("box"),
+            "bag": info.get("bag"),
             "reset_count": self._episode_count,
             "worker_ok": self._worker is not None and self._worker.poll() is None,
             "worker_error": self._last_error,
