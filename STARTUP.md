@@ -231,9 +231,9 @@ ros2 launch folding_teleop data_recorder.launch.py
 
 ---
 
-## 搬东西任务（CarryEnv，替代叠衣服；终端 1 换启动命令即可）
+## 双臂协同搬箱子（CarryEnv，替代叠衣服；终端 1 换启动命令即可）
 
-叠衣服任务太难时可以先跑双臂搬运：两块积木（右橙/左蓝）搬到各自同色目标框。动作/观测仍是 14 维 / 64 维，终端 2（VR/键盘桥）、3（retarget）、4/5（机械臂控制器）和终端 6（录制）/策略节点都不用改。
+叠衣服任务太难时可以先跑双臂协同搬箱子：桌上有一只带左右提手的刚性箱子，两只夹爪要**同时**各夹住一个提手，一起把箱子抬起来搬到前方目标框内放下。动作/观测仍是 14 维 / 64 维，终端 2（VR/键盘桥）、3（retarget）、4/5（机械臂控制器）和终端 6（录制）/策略节点都不用改。
 
 1. **终端 1 换成搬运环境**：
    ```bash
@@ -241,16 +241,16 @@ ros2 launch folding_teleop data_recorder.launch.py
    source /opt/ros/humble/setup.bash
    source install/setup.bash
    ros2 launch folding_sim carry_sim.launch.py \
-     publish_camera:=true camera_fps:=10.0 show_viewer:=true
+     publish_camera:=true show_viewer:=true
    ```
-   （等价于 `sim.launch.py env_type:=carry max_episode_steps:=800`；窗口仍显示头部相机，左右腕部窗口照旧。）
-2. **操作**：和叠衣服相同的键盘/VR 控制（`G/H` clutch、`WASD/QE` / `IJKL/UO` 移动、`Z/X` 夹爪、`R` 重置）。把右侧橙色积木移到右边同色框内、左侧蓝色积木移到左边同色框内，放稳并张开夹爪，`/sim/status` 的 `success` 会变为 true（`/sim/cloth_state` 里有 `objects` 显示每块积木位置/目标距离/是否在框内/是否松开）。
+   （等价于 `sim.launch.py env_type:=carry max_episode_steps:=800`；窗口仍显示头部相机，左右腕部 rqt 窗口照旧，三路相机 10 Hz。）
+2. **操作**：`G` 按右 clutch、`H` 按左 clutch；把两只夹爪对准提手（默认 ready 已在提手正上方，只需同时按 `E+O` 下降），按 `Z`/`X` 同时闭合双爪夹住提手；同时按 `Q+U` 抬起箱子，同时按 `W+I` 向前移动约 12 cm 到目标框上方，按 `E+O` 放下，按 `Z`/`X` 张开双爪，再按 `Q+U` 抬起手臂离开；`/sim/status` 的 `success` 会变 true（`/sim/cloth_state` 的 `box` 字段显示位置/目标偏差/倾角/是否夹稳/是否在框内/是否松开/是否完成双臂抬起里程碑）。`R` 重置并重新随机位置。
 3. **录制搬运数据**：终端 6 用独立数据集目录（不要与叠衣服混用）：
    ```bash
    ros2 launch folding_teleop data_recorder.launch.py \
      dataset_root:=datasets/dual_arm_carry repo_id:=local/dual_arm_carry
    ```
-   任务字符串自动为 `carry the blocks to the target zones`；特征仍是三路相机 `observation.images.head/left_wrist/right_wrist` + `observation.state`(64, 后 24 维为积木位置/速度/目标/朝向) + `action`(14)。
+   任务字符串自动为 `carry the box to the target zone`；特征仍是三路相机 `observation.images.head/left_wrist/right_wrist` + `observation.state`(64, 后 24 维为箱子位置/速度/目标/朝向轴/角速度/左右提手位置) + `action`(14)。
 4. **训练/推理**：训练把 `--dataset.root` 指向 `datasets/dual_arm_carry`、`--dataset.repo_id=local/dual_arm_carry`；推理时确保终端 1 是 carry 仿真 + `policy.launch.py checkpoint:=...` 即可（`task` 自动从仿真读取）。
 
 ---

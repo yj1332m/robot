@@ -1,11 +1,17 @@
-"""Gymnasium environment for dual-arm rigid-block carrying (MuJoCo 4).
+"""Gymnasium environment for dual-arm cooperative box carrying (MuJoCo 4).
 
-This is an easier manipulation task than cloth folding: two rigid blocks sit on
-the table (one in front of each arm) and must be picked up and placed inside
-their matching coloured target zones.  It reuses the exact same RM65 dual-arm
-robot, table, head/wrist cameras and 14-dim action / 64-dim observation shapes
-as ``FoldingEnv`` so the existing teleoperation, recording and policy pipeline
-works unchanged.
+Two rigid blocks are replaced by ONE rigid box with two raised grip handles
+(left/right top edges), so the task genuinely requires both arms: each
+parallel-jaw gripper clamps one handle from above, both arms lift together,
+carry the box forward, lower it into the marked target zone and release it.
+This reuses the same RM65 dual-arm robot, table, head/wrist cameras and the
+14-dim action / 64-dim observation shapes as ``FoldingEnv``.
+
+Gripper geometry (ready pose):
+    jaw opening ~6.9 cm along world x, finger pads ~3.2 cm wide in y and
+    ~8.4 cm long; closing axis is world x.  The handle ribs are 2.6 cm thick
+    in x, 7 cm long in y and 5 cm tall in z, located at y = +-0.14 m so they
+    sit directly under the ready-pose grippers and need no wrist rotation.
 
 Action space (Box, shape (14,), float32, normalized [-1, 1]):
     [right_arm_joint_1..6, left_arm_joint_1..6, right_gripper, left_gripper]
@@ -20,30 +26,34 @@ Observation space (Box, shape (64,), float32) -- same layout prefix as FoldingEn
     tcp_pos              6  (right then left grasp site xyz)
     tcp_zaxis            6  (right then left gripper approach axis xyz)
     task_points         24  (8 xyz points; replaces cloth keypoints):
-        0 right object centre xyz
-        1 right object linear velocity xyz
-        2 right object target centre xyz
-        3 right object local x-axis in world (orientation)
-        4 left object centre xyz
-        5 left object linear velocity xyz
-        6 left object target centre xyz
-        7 left object local x-axis in world (orientation)
+        0 box centre xyz
+        1 box linear velocity xyz
+        2 target centre xyz (resting height)
+        3 box local x-axis in world (orientation)
+        4 box local y-axis in world (orientation)
+        5 box angular velocity xyz
+        6 left handle centre xyz
+        7 right handle centre xyz
 
-Task / reward:
-    Move both blocks into their target zones, resting on the table and released
-    by the grippers.  Progress is potential-based: each block scores by xy
-    closeness to its target (Gaussian) times a placement factor that is full
-    on the table and reduced while lifted.  Success requires both blocks in
-    their zones, resting on the table with low velocity and both grippers open.
+Task / reward / success:
+    Lift the box via both handles, move it to the target zone and set it down
+    released.  Progress is potential-based: Gaussian xy closeness to the target
+    times a height/orientation placement factor (full on the table and level,
+    reduced while lifted or tilted).  Success requires:
+      * both grippers held the handles and the box was lifted >= 4.5 cm
+        while level (tracks genuine two-arm lifting, not single-arm dragging),
+      * box centre inside the target outline, resting on the table, low linear /
+        angular velocity, tilt <= 0.20 rad, yaw <= 0.25 rad,
+      * both grippers open (released).
     Episode terminates on success or numerical instability, truncates at
     max_episode_steps.
 
 Domain randomization (data-collection mode):
-    randomize=True randomizes start positions, target positions and small
-    yaws on every reset.  domain_randomization=True adds randomized block
-    colours, target colours, table/floor colours, lighting/head-camera jitter,
-    block mass & friction and table friction; the model is rebuilt from
-    robot.xml (cloth flexcomp removed, rigid blocks + target markers injected).
+    randomize=True randomizes box start/target x,y (small offsets) and small
+    start yaw each reset.  domain_randomization=True adds randomized box /
+    target / table / floor colours, lighting / head-camera jitter, box mass &
+    friction and table friction; the model is rebuilt from robot.xml (cloth
+    flexcomp removed, box + handles + target outline injected).
 
 Usage:
     import gymnasium as gym
@@ -79,47 +89,52 @@ from folding_env import (
 
 MODEL_PATH = str(Path(__file__).resolve().with_name("robot.xml"))
 
-# Rigid block geometry (half extents in metres): 4.4 x 4.4 x 5.0 cm.
-# Fully open gripper gap is ~6.9 cm, so the block fits comfortably and can be
-# gripped from above by the parallel-jaw fingers.
-OBJECT_HALF_EXTENTS = np.array([0.022, 0.022, 0.025], dtype=np.float64)
-OBJECT_REST_Z = TABLE_Z + float(OBJECT_HALF_EXTENTS[2])
+# Box body geometry (half extents, metres): 12 x 28 x 7 cm box.
+BOX_HALF_EXTENTS = np.array([0.060, 0.140, 0.035], dtype=np.float64)
+BOX_REST_Z = TABLE_Z + float(BOX_HALF_EXTENTS[2])
+
+# Raised grip ribs on the left/right top edges (half extents): 2.6 x 7 x 5 cm.
+# Centered at y = +-0.14 (under the ready-pose grippers), 7 cm long along y.
+HANDLE_HALF_EXTENTS = np.array([0.013, 0.035, 0.025], dtype=np.float64)
+HANDLE_Y = float(BOX_HALF_EXTENTS[1])  # 0.14
+HANDLE_Z_REL = (
+    float(BOX_HALF_EXTENTS[2]) + float(HANDLE_HALF_EXTENTS[2]) - 0.001
+)  # rib centre relative to box centre
 
 # Default task layout (table coordinates, x forward / y left).
-# Blocks start in outer lanes (clearly visible in the head camera, away from
-# the ready-pose grippers) and are carried to target zones closer to the centre.
-DEFAULT_STARTS = {
-    "right": np.array([0.295, -0.36], dtype=np.float64),
-    "left": np.array([0.295, 0.36], dtype=np.float64),
-}
-DEFAULT_TARGETS = {
-    "right": np.array([0.390, -0.20], dtype=np.float64),
-    "left": np.array([0.390, 0.20], dtype=np.float64),
-}
+DEFAULT_START_XY = np.array([0.280, 0.0], dtype=np.float64)
+DEFAULT_TARGET_XY = np.array([0.400, 0.0], dtype=np.float64)
 
-# Target zone marker / success region (metres).
-TARGET_ZONE_HALF = 0.055
+# Grasp site TCP height that lets the fingers straddle the 5 cm tall rib
+# with ~1.1 cm clearance above the box top (palm also clears the rib top).
+GRASP_SITE_Z = TABLE_Z + 2.0 * float(BOX_HALF_EXTENTS[2]) + 0.015
+
+# Target zone outline / success tolerances.
+ZONE_HALF_X = 0.085
+ZONE_HALF_Y = 0.170
 TARGET_BORDER_WIDTH = 0.006
-TARGET_SUCCESS_RADIUS = 0.035
+TARGET_X_TOL = 0.025
+TARGET_Y_TOL = 0.030
 TARGET_REST_Z_TOL = 0.015
+TARGET_TILT_MAX = 0.20       # rad (~11.5 deg) box upright tolerance
+TARGET_YAW_MAX = 0.25        # rad (~14 deg)
 TARGET_VEL_MAX = 0.08
 TARGET_ANGVEL_MAX = 0.8
-RELEASE_CLOSURE_MAX = 0.25  # gripper closure fraction; below this = released
+RELEASE_CLOSURE_MAX = 0.25   # gripper closure fraction; below this = released
 
-TASK_NAME = "carry the blocks to the target zones"
+# Two-arm lifting milestone (prevents single-arm dragging exploits).
+LIFT_MILESTONE_DZ = 0.045
+LIFT_TILT_MAX = 0.30
+LIFT_CLOSURE_MIN = 0.35
 
-OBJECT_BODY_NAMES = {
-    "right": "carry_object_right",
-    "left": "carry_object_left",
-}
-OBJECT_JOINT_NAMES = {
-    "right": "carry_object_right_free",
-    "left": "carry_object_left_free",
-}
-OBJECT_GEOM_NAMES = {
-    "right": "carry_object_right_geom",
-    "left": "carry_object_left_geom",
-}
+TASK_NAME = "carry the box to the target zone"
+
+BOX_BODY_NAME = "carry_box"
+BOX_JOINT_NAME = "carry_box_free"
+BOX_GEOM_NAME = "carry_box_body_geom"
+LEFT_HANDLE_GEOM_NAME = "carry_box_handle_left_geom"
+RIGHT_HANDLE_GEOM_NAME = "carry_box_handle_right_geom"
+BOX_GEOM_NAMES = (BOX_GEOM_NAME, LEFT_HANDLE_GEOM_NAME, RIGHT_HANDLE_GEOM_NAME)
 
 
 def _quat_wxyz_to_matrix(q: np.ndarray) -> np.ndarray:
@@ -148,8 +163,8 @@ def _yaw_quat_wxyz(yaw: float) -> np.ndarray:
 
 def _sample_color(rng: np.random.Generator, hue: float) -> np.ndarray:
     """HSV -> RGB with fixed hue, randomized saturation/value (bright colours)."""
-    s = float(rng.uniform(0.55, 0.9))
-    v = float(rng.uniform(0.65, 0.95))
+    s = float(rng.uniform(0.45, 0.85))
+    v = float(rng.uniform(0.55, 0.90))
     h = float(hue) % 1.0
     i = int(h * 6.0)
     f = h * 6.0 - i
@@ -169,8 +184,19 @@ def _sample_color(rng: np.random.Generator, hue: float) -> np.ndarray:
     )
 
 
+def _box_inertia(mass: float) -> tuple[float, float, float]:
+    lx = 2.0 * float(BOX_HALF_EXTENTS[0])
+    ly = 2.0 * float(BOX_HALF_EXTENTS[1])
+    lz = 2.0 * float(BOX_HALF_EXTENTS[2])
+    m = float(mass)
+    ixx = m / 12.0 * (ly * ly + lz * lz)
+    iyy = m / 12.0 * (lx * lx + lz * lz)
+    izz = m / 12.0 * (lx * lx + ly * ly)
+    return ixx, iyy, izz
+
+
 class CarryEnv(gym.Env):
-    """Dual-arm pick/carry rigid blocks into marked target zones."""
+    """Dual-arm cooperative carrying of one handled box into a target zone."""
 
     metadata = {
         "render_modes": ["rgb_array"],
@@ -191,14 +217,12 @@ class CarryEnv(gym.Env):
         extra_camera_sizes: Optional[dict[str, tuple[int, int]]] = None,
         render_size: tuple[int, int] = (480, 640),
         progress_scale: float = 15.0,
-        success_bonus: float = 15.0,
+        success_bonus: float = 20.0,
         action_penalty: float = 1e-3,
         time_penalty: float = 0.0,
         **legacy_kwargs: Any,
     ):
         super().__init__()
-        # ``obs_mode`` accepts "state" for parity with FoldingEnv; "full" is not
-        # defined for the rigid-block task.
         if obs_mode != "state":
             raise ValueError("CarryEnv only supports obs_mode='state' (64-dim)")
         if render_mode not in (None, "rgb_array"):
@@ -248,10 +272,8 @@ class CarryEnv(gym.Env):
         self._prev_progress = 0.0
         self._domain_params: dict[str, Any] = {}
         self._model_randomized = False
-        self._target_pos: dict[str, np.ndarray] = {
-            side: DEFAULT_TARGETS[side].copy() for side in ("right", "left")
-        }
-        # Kept for sim_worker / logs expecting the folding-env attributes.
+        self._target_pos = DEFAULT_TARGET_XY.copy()
+        self._lifted_with_both_arms = False
         self._garment_name: Optional[str] = None
         self._task_name = TASK_NAME
         self._env_type = "carry"
@@ -270,8 +292,6 @@ class CarryEnv(gym.Env):
         mesh_dir = (Path(model_path).resolve().parent / "meshes").as_posix()
         if 'meshdir="meshes"' in raw:
             raw = raw.replace('meshdir="meshes"', f'meshdir="{mesh_dir}" texturedir=""')
-        # Remove the deformable garment flexcomp block; CarryEnv injects rigid
-        # blocks + target-zone markers in its place.
         start = raw.index("<!-- FOLDING_ENV_FLEXCOMP_START -->")
         end = raw.index("<!-- FOLDING_ENV_FLEXCOMP_END -->") + len(
             "<!-- FOLDING_ENV_FLEXCOMP_END -->"
@@ -281,77 +301,74 @@ class CarryEnv(gym.Env):
 
     def _build_xml(self, params: dict[str, Any]) -> str:
         xml = self._base_xml
-        hx, hy, hz = [float(v) for v in OBJECT_HALF_EXTENTS]
+        hx, hy, hz = [float(v) for v in BOX_HALF_EXTENTS]
+        hhx, hhy, hhz = [float(v) for v in HANDLE_HALF_EXTENTS]
         rz = TABLE_Z + hz
+        mass = float(params["mass"])
+        ixx, iyy, izz = _box_inertia(mass)
+        fr = params["friction"]
 
-        # Materials for the two blocks + their target-zone outlines. Colours are
-        # overwritten through model.mat_rgba in _apply_post_randomization too,
-        # but defining them here keeps the XML valid on first compile.
-        mat_xml = """<material name="carry_object_right_mat" rgba="0.90 0.35 0.08 1" />
-    <material name="carry_object_left_mat" rgba="0.10 0.45 0.85 1" />
-    <material name="target_right_mat" rgba="0.98 0.70 0.30 1" />
-    <material name="target_left_mat" rgba="0.35 0.72 0.98 1" />"""
+        mat_xml = """<material name="carry_box_mat" rgba="0.76 0.42 0.16 1" />
+    <material name="carry_box_handle_mat" rgba="0.14 0.14 0.16 1" />
+    <material name="target_box_mat" rgba="0.96 0.76 0.45 1" />"""
         if "</asset>" not in xml:
             raise RuntimeError("robot.xml template has no </asset> closing tag")
         xml = xml.replace("</asset>", mat_xml + "\n  </asset>", 1)
 
-        def block_xml(side: str) -> str:
-            sx, sy = DEFAULT_STARTS[side]
-            mass = float(params["mass"][side])
-            fr = params["object_friction"][side]
-            return (
-                f'    <body name="{OBJECT_BODY_NAMES[side]}" pos="{sx:.4f} {sy:.4f} {rz:.4f}">\n'
-                f'      <freejoint name="{OBJECT_JOINT_NAMES[side]}" />\n'
-                f'      <geom name="{OBJECT_GEOM_NAMES[side]}" type="box" size="{hx:.5f} {hy:.5f} {hz:.5f}"\n'
-                f'            mass="{mass:.5f}" material="carry_object_{side}_mat"\n'
-                f'            contype="1" conaffinity="1" condim="4" priority="1"\n'
-                f'            friction="{fr[0]:.4f} {fr[1]:.4f} {fr[2]:.5f}"\n'
-                f'            solref="0.005 1" solimp="0.99 0.999 1e-05" />\n'
-                f'    </body>\n'
-            )
+        box_xml = f"""    <!-- CARRY_ENV rigid box with left/right grip handles + target outline -->
+    <body name="{BOX_BODY_NAME}" pos="{DEFAULT_START_XY[0]:.4f} {DEFAULT_START_XY[1]:.4f} {rz:.4f}">
+      <freejoint name="{BOX_JOINT_NAME}" />
+      <inertial pos="0 0 0" mass="{mass:.5f}" diaginertia="{ixx:.7f} {iyy:.7f} {izz:.7f}" />
+      <geom name="{BOX_GEOM_NAME}" type="box" size="{hx:.5f} {hy:.5f} {hz:.5f}"
+            material="carry_box_mat" contype="1" conaffinity="1" condim="4" priority="1"
+            friction="{fr[0]:.4f} {fr[1]:.4f} {fr[2]:.5f}"
+            solref="0.001 1" solimp="0.995 0.999 1e-05" />
+      <geom name="{LEFT_HANDLE_GEOM_NAME}" type="box" pos="0 {HANDLE_Y:.5f} {HANDLE_Z_REL:.5f}"
+            size="{hhx:.5f} {hhy:.5f} {hhz:.5f}"
+            material="carry_box_handle_mat" contype="1" conaffinity="1" condim="4" priority="1"
+            friction="{fr[0]:.4f} {fr[1]:.4f} {fr[2]:.5f}"
+            solref="0.001 1" solimp="0.995 0.999 1e-05" />
+      <geom name="{RIGHT_HANDLE_GEOM_NAME}" type="box" pos="0 {-HANDLE_Y:.5f} {HANDLE_Z_REL:.5f}"
+            size="{hhx:.5f} {hhy:.5f} {hhz:.5f}"
+            material="carry_box_handle_mat" contype="1" conaffinity="1" condim="4" priority="1"
+            friction="{fr[0]:.4f} {fr[1]:.4f} {fr[2]:.5f}"
+            solref="0.001 1" solimp="0.995 0.999 1e-05" />
+    </body>
+"""
 
-        def zone_xml(side: str) -> str:
-            tx, ty = DEFAULT_TARGETS[side]
-            S = TARGET_ZONE_HALF
+        def zone_xml() -> str:
+            tx, ty = [float(v) for v in DEFAULT_TARGET_XY]
+            SX, SY = ZONE_HALF_X, ZONE_HALF_Y
             W = TARGET_BORDER_WIDTH
             z = TABLE_Z + 0.0008
             hz_marker = 0.0008
             geoms = [
-                ("n", (tx, ty + S - W / 2), (S, W / 2, hz_marker)),
-                ("s", (tx, ty - S + W / 2), (S, W / 2, hz_marker)),
-                ("e", (tx + S - W / 2, ty), (W / 2, S - W, hz_marker)),
-                ("w", (tx - S + W / 2, ty), (W / 2, S - W, hz_marker)),
+                ("n", (tx, ty + SY - W / 2), (SX, W / 2, hz_marker)),
+                ("s", (tx, ty - SY + W / 2), (SX, W / 2, hz_marker)),
+                ("e", (tx + SX - W / 2, ty), (W / 2, SY - W, hz_marker)),
+                ("w", (tx - SX + W / 2, ty), (W / 2, SY - W, hz_marker)),
             ]
             out = []
             for suffix, pos, size in geoms:
                 out.append(
-                    f'    <geom name="target_{side}_{suffix}" type="box" '
+                    f'    <geom name="target_box_{suffix}" type="box" '
                     f'pos="{pos[0]:.4f} {pos[1]:.4f} {z:.4f}" '
                     f'size="{size[0]:.4f} {size[1]:.4f} {size[2]:.4f}" '
-                    f'material="target_{side}_mat" contype="0" conaffinity="0" group="2" />'
+                    f'material="target_box_mat" contype="0" conaffinity="0" group="2" />'
                 )
             return "\n".join(out) + "\n"
 
-        objects_xml = (
-            "    <!-- CARRY_ENV rigid blocks and target-zone markers -->\n"
-            + block_xml("right")
-            + block_xml("left")
-            + zone_xml("right")
-            + zone_xml("left")
-        )
         marker = "<!-- CARRY_ENV_OBJECTS -->"
         if marker not in xml:
             raise RuntimeError("carry_env XML marker missing")
-        xml = xml.replace(marker, objects_xml, 1)
+        xml = xml.replace(marker, box_xml + zone_xml(), 1)
         return xml
 
     def _apply_post_randomization(self, model: mujoco.MjModel, params: dict[str, Any]) -> None:
-        # Materials.
         mat_colors = {
-            "carry_object_right_mat": params["object_rgb"]["right"],
-            "carry_object_left_mat": params["object_rgb"]["left"],
-            "target_right_mat": params["target_rgb"]["right"],
-            "target_left_mat": params["target_rgb"]["left"],
+            "carry_box_mat": params["box_rgb"],
+            "carry_box_handle_mat": params["handle_rgb"],
+            "target_box_mat": params["target_rgb"],
             "table_top": params["table_rgb"],
             "floor_gray": params["floor_rgb"],
         }
@@ -361,18 +378,14 @@ class CarryEnv(gym.Env):
                 model.mat_rgba[mid, :3] = np.clip(np.asarray(rgb, dtype=np.float64), 0.0, 1.0)
                 model.mat_rgba[mid, 3] = 1.0
 
-        # Frictions.
         gid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "table_top")
         if gid >= 0:
             model.geom_friction[gid] = np.asarray(params["table_friction"], dtype=np.float64)
-        for side in ("right", "left"):
-            gid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, OBJECT_GEOM_NAMES[side])
+        for gname in BOX_GEOM_NAMES:
+            gid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, gname)
             if gid >= 0:
-                model.geom_friction[gid] = np.asarray(
-                    params["object_friction"][side], dtype=np.float64
-                )
+                model.geom_friction[gid] = np.asarray(params["friction"], dtype=np.float64)
 
-        # Lighting.
         scales = params.get("light_scale", [])
         jitters = params.get("light_dir_jitter", [])
         for i in range(int(model.nlight)):
@@ -409,10 +422,10 @@ class CarryEnv(gym.Env):
 
     def _sample_domain(self, randomized: bool, rng: np.random.Generator) -> dict[str, Any]:
         if randomized:
-            r_right = _sample_color(rng, rng.uniform(0.02, 0.12))   # orange/red hues
-            r_left = _sample_color(rng, rng.uniform(0.52, 0.68))    # blue/cyan hues
-            target_right = np.clip(0.55 * r_right + 0.45 * np.array([1.0, 0.95, 0.80]), 0.0, 1.0)
-            target_left = np.clip(0.55 * r_left + 0.45 * np.array([0.85, 0.98, 1.0]), 0.0, 1.0)
+            box_rgb = _sample_color(rng, rng.uniform(0.02, 0.14))  # warm cardboard/orange hues
+            target_rgb = np.clip(0.55 * box_rgb + 0.45 * np.array([1.0, 0.97, 0.82]), 0.0, 1.0)
+            handle_g = float(rng.uniform(0.10, 0.22))
+            handle_rgb = [handle_g, handle_g, handle_g * 1.1]
             table_g = float(rng.uniform(0.68, 0.84))
             table_rgb = np.array(
                 [table_g * rng.uniform(0.95, 1.03), table_g * rng.uniform(0.93, 1.0), table_g * 0.90]
@@ -422,23 +435,15 @@ class CarryEnv(gym.Env):
             params = {
                 "randomized": True,
                 "pattern": "solid",
-                "object_rgb": {"right": [float(v) for v in r_right], "left": [float(v) for v in r_left]},
-                "target_rgb": {
-                    "right": [float(v) for v in target_right],
-                    "left": [float(v) for v in target_left],
-                },
-                "mass": {
-                    "right": float(rng.uniform(0.10, 0.24)),
-                    "left": float(rng.uniform(0.10, 0.24)),
-                },
-                "object_friction": {
-                    side: [
-                        float(rng.uniform(0.8, 1.5)),
-                        float(rng.uniform(0.02, 0.08)),
-                        float(rng.uniform(0.002, 0.008)),
-                    ]
-                    for side in ("right", "left")
-                },
+                "box_rgb": [float(v) for v in box_rgb],
+                "target_rgb": [float(v) for v in target_rgb],
+                "handle_rgb": [float(v) for v in handle_rgb],
+                "mass": float(rng.uniform(0.30, 0.70)),
+                "friction": [
+                    float(rng.uniform(0.9, 1.6)),
+                    float(rng.uniform(0.02, 0.08)),
+                    float(rng.uniform(0.002, 0.008)),
+                ],
                 "table_friction": [
                     float(rng.uniform(0.55, 1.1)),
                     float(rng.uniform(0.01, 0.04)),
@@ -462,13 +467,11 @@ class CarryEnv(gym.Env):
             params = {
                 "randomized": False,
                 "pattern": "solid",
-                "object_rgb": {"right": [0.90, 0.35, 0.08], "left": [0.10, 0.45, 0.85]},
-                "target_rgb": {"right": [0.98, 0.70, 0.30], "left": [0.35, 0.72, 0.98]},
-                "mass": {"right": 0.18, "left": 0.18},
-                "object_friction": {
-                    "right": [1.2, 0.05, 0.005],
-                    "left": [1.2, 0.05, 0.005],
-                },
+                "box_rgb": [0.76, 0.42, 0.16],
+                "target_rgb": [0.96, 0.76, 0.45],
+                "handle_rgb": [0.14, 0.14, 0.16],
+                "mass": 0.45,
+                "friction": [1.2, 0.05, 0.005],
                 "table_friction": [0.9, 0.02, 0.002],
                 "table_rgb": [0.78, 0.74, 0.68],
                 "floor_rgb": [0.32, 0.33, 0.35],
@@ -562,34 +565,28 @@ class CarryEnv(gym.Env):
         if any(sid < 0 for sid in self._sites):
             raise ValueError("grasp sites right_grasp_site / left_grasp_site not found")
 
-        # Free joints of the two rigid blocks.
-        self._object_qadr: dict[str, int] = {}
-        self._object_vadr: dict[str, int] = {}
-        self._object_body: dict[str, int] = {}
-        self._object_geom: dict[str, int] = {}
-        for side in ("right", "left"):
-            jid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, OBJECT_JOINT_NAMES[side])
-            if jid < 0:
-                raise ValueError(f"object joint {OBJECT_JOINT_NAMES[side]!r} not found")
-            self._object_qadr[side] = int(m.jnt_qposadr[jid])
-            self._object_vadr[side] = int(m.jnt_dofadr[jid])
-            bid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, OBJECT_BODY_NAMES[side])
-            gid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, OBJECT_GEOM_NAMES[side])
-            if bid < 0 or gid < 0:
-                raise ValueError(f"object body/geom for {side} not found")
-            self._object_body[side] = int(bid)
-            self._object_geom[side] = int(gid)
+        jid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, BOX_JOINT_NAME)
+        if jid < 0:
+            raise ValueError(f"box joint {BOX_JOINT_NAME!r} not found")
+        self._box_qadr = int(m.jnt_qposadr[jid])
+        self._box_vadr = int(m.jnt_dofadr[jid])
+        bid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, BOX_BODY_NAME)
+        if bid < 0:
+            raise ValueError(f"box body {BOX_BODY_NAME!r} not found")
+        self._box_body = int(bid)
+        self._box_geoms = {}
+        for gname in BOX_GEOM_NAMES:
+            gid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, gname)
+            if gid < 0:
+                raise ValueError(f"box geom {gname!r} not found")
+            self._box_geoms[gname] = int(gid)
 
-        self._target_gids: dict[str, dict[str, int]] = {}
-        for side in ("right", "left"):
-            self._target_gids[side] = {}
-            for suffix in ("n", "s", "e", "w"):
-                gid = mujoco.mj_name2id(
-                    m, mujoco.mjtObj.mjOBJ_GEOM, f"target_{side}_{suffix}"
-                )
-                if gid < 0:
-                    raise ValueError(f"target marker geom target_{side}_{suffix} not found")
-                self._target_gids[side][suffix] = int(gid)
+        self._target_gids: dict[str, int] = {}
+        for suffix in ("n", "s", "e", "w"):
+            gid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, f"target_box_{suffix}")
+            if gid < 0:
+                raise ValueError(f"target marker geom target_box_{suffix} not found")
+            self._target_gids[suffix] = int(gid)
 
         self._ready_key = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_KEY, READY_KEYFRAME)
         if self._ready_key < 0:
@@ -621,35 +618,32 @@ class CarryEnv(gym.Env):
         else:
             self.data.ctrl[:] = 0.0
 
-    def _set_object_pose(self, side: str, xy: np.ndarray, yaw: float) -> None:
-        qadr = self._object_qadr[side]
+    def _set_box_pose(self, xy: np.ndarray, yaw: float) -> None:
+        qadr = self._box_qadr
         self.data.qpos[qadr : qadr + 3] = [
             float(xy[0]),
             float(xy[1]),
-            OBJECT_REST_Z,
+            BOX_REST_Z,
         ]
-        q = _yaw_quat_wxyz(yaw)
-        self.data.qpos[qadr + 3 : qadr + 7] = q
-        vadr = self._object_vadr[side]
+        self.data.qpos[qadr + 3 : qadr + 7] = _yaw_quat_wxyz(yaw)
+        vadr = self._box_vadr
         self.data.qvel[vadr : vadr + 6] = 0.0
 
     def _update_target_markers(self) -> None:
         m = self.model
-        S = TARGET_ZONE_HALF
+        tx, ty = [float(v) for v in self._target_pos]
+        SX, SY = ZONE_HALF_X, ZONE_HALF_Y
         W = TARGET_BORDER_WIDTH
         z = TABLE_Z + 0.0008
-        hz = 0.0008
-        for side in ("right", "left"):
-            tx, ty = [float(v) for v in self._target_pos[side]]
-            specs = {
-                "n": ((tx, ty + S - W / 2, z), (S, W / 2, hz)),
-                "s": ((tx, ty - S + W / 2, z), (S, W / 2, hz)),
-                "e": ((tx + S - W / 2, ty, z), (W / 2, S - W, hz)),
-                "w": ((tx - S + W / 2, ty, z), (W / 2, S - W, hz)),
-            }
-            for suffix, (pos, _size) in specs.items():
-                gid = self._target_gids[side][suffix]
-                m.geom_pos[gid] = np.asarray(pos, dtype=np.float64)
+        specs = {
+            "n": (tx, ty + SY - W / 2, z),
+            "s": (tx, ty - SY + W / 2, z),
+            "e": (tx + SX - W / 2, ty, z),
+            "w": (tx - SX + W / 2, ty, z),
+        }
+        for suffix, pos in specs.items():
+            gid = self._target_gids[suffix]
+            m.geom_pos[gid] = np.asarray(pos, dtype=np.float64)
 
     def _get_arm_qpos_qvel(self) -> tuple[np.ndarray, np.ndarray]:
         return self.data.qpos[self._arm_qadr], self.data.qvel[self._arm_vadr]
@@ -674,9 +668,9 @@ class CarryEnv(gym.Env):
             zaxis[k] = R[:, 2]
         return pos, zaxis
 
-    def _get_object_state(self, side: str) -> dict[str, Any]:
-        qadr = self._object_qadr[side]
-        vadr = self._object_vadr[side]
+    def _get_box_state(self) -> dict[str, Any]:
+        qadr = self._box_qadr
+        vadr = self._box_vadr
         pos = np.array(self.data.qpos[qadr : qadr + 3], dtype=np.float64)
         quat_wxyz = np.array(self.data.qpos[qadr + 3 : qadr + 7], dtype=np.float64)
         vel = np.array(self.data.qvel[vadr : vadr + 3], dtype=np.float64)
@@ -688,82 +682,106 @@ class CarryEnv(gym.Env):
             "angvel": angvel,
             "quat_wxyz": quat_wxyz,
             "R": R,
+            "left_handle": pos + R @ np.array([0.0, HANDLE_Y, HANDLE_Z_REL], dtype=np.float64),
+            "right_handle": pos + R @ np.array([0.0, -HANDLE_Y, HANDLE_Z_REL], dtype=np.float64),
         }
 
-    def _objects_metrics(self) -> dict[str, Any]:
+    def _box_metrics(self) -> dict[str, Any]:
         closures, _ = self._get_gripper_state()
-        metrics: dict[str, Any] = {}
-        objects_info = []
-        for k, side in enumerate(("right", "left")):
-            st = self._get_object_state(side)
-            target = self._target_pos[side].copy()
-            d_xy = float(np.linalg.norm(st["pos"][:2] - target))
-            dz = float(st["pos"][2] - OBJECT_REST_Z)
-            xy_score = float(math.exp(-0.5 * (d_xy / 0.09) ** 2))
-            rest_score = float(math.exp(-0.5 * (dz / 0.035) ** 2))
-            score = xy_score * (0.75 + 0.25 * rest_score)
-            vel_n = float(np.linalg.norm(st["vel"]))
-            ang_n = float(np.linalg.norm(st["angvel"]))
-            in_zone = bool(
-                d_xy <= TARGET_SUCCESS_RADIUS
-                and abs(dz) <= TARGET_REST_Z_TOL
-                and vel_n <= TARGET_VEL_MAX
-                and ang_n <= TARGET_ANGVEL_MAX
-            )
-            released = bool(closures[k] <= RELEASE_CLOSURE_MAX)
-            metrics[side] = {
-                "pos": st["pos"],
-                "vel": st["vel"],
-                "angvel": st["angvel"],
-                "axis_x": st["R"][:, 0],
-                "target": target,
-                "distance": d_xy,
-                "dz": dz,
-                "xy_score": xy_score,
-                "rest_score": rest_score,
-                "score": score,
-                "in_zone": in_zone,
-                "released": released,
-                "vel_norm": vel_n,
-                "angvel_norm": ang_n,
-            }
-            objects_info.append(
-                {
-                    "name": f"{side}_object",
-                    "side": side,
-                    "pos": [float(v) for v in st["pos"]],
-                    "vel": [float(v) for v in st["vel"]],
-                    "target": [float(v) for v in target],
-                    "distance": float(d_xy),
-                    "dz": float(dz),
-                    "in_zone": in_zone,
-                    "released": released,
-                    "gripper_closure": float(closures[k]),
-                    "score": float(score),
-                }
-            )
-        progress = 0.5 * (metrics["right"]["score"] + metrics["left"]["score"])
-        success = bool(
-            metrics["right"]["in_zone"]
-            and metrics["left"]["in_zone"]
-            and metrics["right"]["released"]
-            and metrics["left"]["released"]
+        st = self._get_box_state()
+        target = self._target_pos.copy()
+        dx = float(st["pos"][0] - target[0])
+        dy = float(st["pos"][1] - target[1])
+        d_xy = float(math.hypot(dx, dy))
+        dz = float(st["pos"][2] - BOX_REST_Z)
+        tilt = float(math.acos(float(np.clip(st["R"][2, 2], -1.0, 1.0))))
+        yaw = float(math.atan2(st["R"][1, 0], st["R"][0, 0]))
+        xy_score = float(math.exp(-0.5 * (d_xy / 0.07) ** 2))
+        rest_score = float(math.exp(-0.5 * (dz / 0.035) ** 2))
+        upright_score = float(math.exp(-0.5 * (tilt / 0.25) ** 2))
+        score = xy_score * (0.70 + 0.20 * rest_score + 0.10 * upright_score)
+        vel_n = float(np.linalg.norm(st["vel"]))
+        ang_n = float(np.linalg.norm(st["angvel"]))
+
+        both_gripping = bool(
+            closures[0] >= LIFT_CLOSURE_MIN and closures[1] >= LIFT_CLOSURE_MIN
         )
-        metrics["progress"] = progress
-        metrics["success"] = success
-        metrics["objects_info"] = objects_info
-        metrics["closures"] = closures
-        return metrics
+        lifted_now = bool(
+            dz >= LIFT_MILESTONE_DZ and tilt <= LIFT_TILT_MAX and both_gripping
+        )
+        if lifted_now:
+            self._lifted_with_both_arms = True
+
+        in_zone = bool(
+            abs(dx) <= TARGET_X_TOL
+            and abs(dy) <= TARGET_Y_TOL
+            and abs(dz) <= TARGET_REST_Z_TOL
+            and vel_n <= TARGET_VEL_MAX
+            and ang_n <= TARGET_ANGVEL_MAX
+            and tilt <= TARGET_TILT_MAX
+            and abs(yaw) <= TARGET_YAW_MAX
+        )
+        released = bool(
+            closures[0] <= RELEASE_CLOSURE_MAX and closures[1] <= RELEASE_CLOSURE_MAX
+        )
+        success = bool(in_zone and released and self._lifted_with_both_arms)
+
+        box_info = {
+            "name": "box",
+            "pos": [float(v) for v in st["pos"]],
+            "vel": [float(v) for v in st["vel"]],
+            "angvel": [float(v) for v in st["angvel"]],
+            "target": [float(target[0]), float(target[1]), BOX_REST_Z],
+            "distance": d_xy,
+            "dx": dx,
+            "dy": dy,
+            "dz": dz,
+            "tilt": tilt,
+            "yaw": yaw,
+            "in_zone": in_zone,
+            "released": released,
+            "gripper_closure": [float(closures[0]), float(closures[1])],
+            "lifted_with_both_arms": bool(self._lifted_with_both_arms),
+            "score": float(score),
+        }
+        return {
+            "pos": st["pos"],
+            "vel": st["vel"],
+            "angvel": st["angvel"],
+            "R": st["R"],
+            "left_handle": st["left_handle"],
+            "right_handle": st["right_handle"],
+            "target": target,
+            "dx": dx,
+            "dy": dy,
+            "d_xy": d_xy,
+            "dz": dz,
+            "tilt": tilt,
+            "yaw": yaw,
+            "xy_score": xy_score,
+            "rest_score": rest_score,
+            "upright_score": upright_score,
+            "score": score,
+            "in_zone": in_zone,
+            "released": released,
+            "closures": closures,
+            "lifted_with_both_arms": bool(self._lifted_with_both_arms),
+            "success": success,
+            "progress": score,
+            "box_info": box_info,
+        }
 
     def _get_task_points(self) -> np.ndarray:
+        m = self._box_metrics()
         pts = np.zeros((8, 3), dtype=np.float64)
-        for k, side in enumerate(("right", "left")):
-            st = self._get_object_state(side)
-            base = k * 4
-            pts[base + 0] = st["pos"]
-            pts[base + 1] = st["vel"]
-            pts[base + 2] = [self._target_pos[side][0], self._target_pos[side][1], OBJECT_REST_Z]
-            pts[base + 3] = st["R"][:, 0]
+        pts[0] = m["pos"]
+        pts[1] = m["vel"]
+        pts[2] = [m["target"][0], m["target"][1], BOX_REST_Z]
+        pts[3] = m["R"][:, 0]
+        pts[4] = m["R"][:, 1]
+        pts[5] = m["angvel"]
+        pts[6] = m["left_handle"]
+        pts[7] = m["right_handle"]
         return pts
 
     def _get_keypoints_world(self) -> np.ndarray:
@@ -796,45 +814,45 @@ class CarryEnv(gym.Env):
 
     def _sample_task_layout(
         self, randomize: bool, options: dict[str, Any]
-    ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, float]]:
-        starts: dict[str, np.ndarray] = {}
-        targets: dict[str, np.ndarray] = {}
-        yaws: dict[str, float] = {}
+    ) -> tuple[np.ndarray, np.ndarray, float]:
         if not randomize:
-            for side in ("right", "left"):
-                starts[side] = DEFAULT_STARTS[side].copy()
-                targets[side] = DEFAULT_TARGETS[side].copy()
-                yaws[side] = 0.0
-            # Optional explicit overrides for deterministic tests/debugging.
-            for side in ("right", "left"):
-                if f"{side}_start" in options:
-                    starts[side] = np.asarray(options[f"{side}_start"], dtype=np.float64)[:2]
-                if f"{side}_target" in options:
-                    targets[side] = np.asarray(options[f"{side}_target"], dtype=np.float64)[:2]
-            return starts, targets, yaws
+            start = DEFAULT_START_XY.copy()
+            target = DEFAULT_TARGET_XY.copy()
+            yaw = 0.0
+            if "box_start" in options:
+                start = np.asarray(options["box_start"], dtype=np.float64)[:2]
+            if "box_target" in options:
+                target = np.asarray(options["box_target"], dtype=np.float64)[:2]
+            if "box_yaw" in options:
+                yaw = float(options["box_yaw"])
+            return start, target, yaw
 
-        for side, sign in (("right", -1.0), ("left", 1.0)):
-            s_xy = np.array(
+        start = np.array(
+            [
+                float(self.np_random.uniform(0.268, 0.292)),
+                float(self.np_random.uniform(-0.015, 0.015)),
+            ],
+            dtype=np.float64,
+        )
+        yaw = float(self.np_random.uniform(-0.03, 0.03))
+        target = np.array(
+            [
+                float(self.np_random.uniform(0.385, 0.415)),
+                float(self.np_random.uniform(-0.015, 0.015)),
+            ],
+            dtype=np.float64,
+        )
+        for _attempt in range(30):
+            if np.linalg.norm(target - start) >= 0.085:
+                break
+            target = np.array(
                 [
-                    float(self.np_random.uniform(0.255, 0.315)),
-                    sign * float(self.np_random.uniform(0.30, 0.40)),
+                    float(self.np_random.uniform(0.385, 0.415)),
+                    float(self.np_random.uniform(-0.015, 0.015)),
                 ],
                 dtype=np.float64,
             )
-            for _attempt in range(30):
-                t_xy = np.array(
-                    [
-                        float(self.np_random.uniform(0.365, 0.405)),
-                        sign * float(self.np_random.uniform(0.16, 0.28)),
-                    ],
-                    dtype=np.float64,
-                )
-                if np.linalg.norm(t_xy - s_xy) >= 0.10:
-                    break
-            starts[side] = s_xy
-            targets[side] = t_xy
-            yaws[side] = float(self.np_random.uniform(-0.25, 0.25))
-        return starts, targets, yaws
+        return start, target, yaw
 
     # --------------------------------------------------------------- gym API
     def reset(
@@ -852,37 +870,30 @@ class CarryEnv(gym.Env):
             params = self._sample_domain(randomized=domain_rand, rng=self.np_random)
             self._load_model(params)
 
-        starts, targets, yaws = self._sample_task_layout(
+        start, target, yaw = self._sample_task_layout(
             bool(options.get("randomize", self.randomize)), options
         )
-        self._target_pos = {side: targets[side].copy() for side in ("right", "left")}
+        self._target_pos = target.copy()
 
         mujoco.mj_resetDataKeyframe(self.model, self.data, max(self._ready_key, 0))
         self._reset_ctrl_to_ready()
-        for side in ("right", "left"):
-            self._set_object_pose(side, starts[side], yaws[side])
+        self._set_box_pose(start, yaw)
         self._update_target_markers()
         mujoco.mj_forward(self.model, self.data)
 
-        # Short settle so blocks rest on the table and the ready pose settles.
         for _ in range(25):
             mujoco.mj_step(self.model, self.data)
         mujoco.mj_forward(self.model, self.data)
 
         self._steps = 0
-        metrics = self._objects_metrics()
+        self._lifted_with_both_arms = False
+        metrics = self._box_metrics()
         self._prev_progress = metrics["progress"]
         obs = self._get_obs()
         info = self._make_info(metrics)
         info["reset"] = True
-        info["object_pose"] = {
-            side: {"xy": [float(v) for v in starts[side]], "yaw": float(yaws[side])}
-            for side in ("right", "left")
-        }
-        info["targets"] = {
-            side: [float(targets[side][0]), float(targets[side][1])]
-            for side in ("right", "left")
-        }
+        info["box_pose"] = {"xy": [float(v) for v in start], "yaw": float(yaw)}
+        info["targets"] = {"box": [float(v) for v in target]}
         return obs, info
 
     def step(self, action: np.ndarray):
@@ -891,7 +902,7 @@ class CarryEnv(gym.Env):
             mujoco.mj_step(self.model, self.data)
         self._steps += 1
 
-        metrics = self._objects_metrics()
+        metrics = self._box_metrics()
         progress = metrics["progress"]
         unstable = not bool(np.isfinite(self.data.qpos).all())
 
@@ -919,26 +930,24 @@ class CarryEnv(gym.Env):
         return obs, float(reward), terminated, truncated, info
 
     def _make_info(self, metrics: dict[str, Any]) -> dict[str, Any]:
-        pos_r = metrics["right"]["pos"]
-        pos_l = metrics["left"]["pos"]
-        all_pos = np.stack([pos_r, pos_l], axis=0)
+        pos = metrics["pos"]
         return {
             "success": metrics["success"],
-            # Kept under the folding-env key names so existing monitors/recorder
-            # summaries continue to work; progress is the carry-task progress.
+            # Kept under folding-env key names for existing monitors/recorder.
             "fold_progress": metrics["progress"],
             "progress": metrics["progress"],
             "kp_score": metrics["progress"],
-            "flat_score": 0.5
-            * (metrics["right"]["rest_score"] + metrics["left"]["rest_score"]),
+            "flat_score": metrics["rest_score"],
+            "upright_score": metrics["upright_score"],
             "group_errors": {
-                "right_object": metrics["right"]["distance"],
-                "left_object": metrics["left"]["distance"],
+                "box_dx": metrics["dx"],
+                "box_dy": metrics["dy"],
+                "box_dxy": metrics["d_xy"],
             },
-            "cloth_centroid": all_pos.mean(axis=0),
-            "cloth_z_min": float(np.min(all_pos[:, 2])),
-            "cloth_z_max": float(np.max(all_pos[:, 2])),
-            "objects": metrics["objects_info"],
+            "cloth_centroid": pos.copy(),
+            "cloth_z_min": float(pos[2]),
+            "cloth_z_max": float(pos[2]),
+            "box": metrics["box_info"],
             "env_type": "carry",
             "task": TASK_NAME,
             "garment": None,
@@ -947,10 +956,11 @@ class CarryEnv(gym.Env):
             "domain": {
                 "randomized": bool(self._domain_params.get("randomized", False)),
                 "pattern": self._domain_params.get("pattern"),
-                "object_rgb": self._domain_params.get("object_rgb"),
+                "box_rgb": self._domain_params.get("box_rgb"),
                 "target_rgb": self._domain_params.get("target_rgb"),
+                "handle_rgb": self._domain_params.get("handle_rgb"),
                 "mass": self._domain_params.get("mass"),
-                "object_friction": self._domain_params.get("object_friction"),
+                "friction": self._domain_params.get("friction"),
                 "table_friction": self._domain_params.get("table_friction"),
                 "table_rgb": self._domain_params.get("table_rgb"),
                 "floor_rgb": self._domain_params.get("floor_rgb"),
@@ -1012,6 +1022,7 @@ if __name__ == "__main__":
     obs, info = env.reset(seed=0)
     print("obs shape:", obs.shape, "action shape:", env.action_space.shape)
     print("reset progress:", round(info["progress"], 3), "targets:", info["targets"])
+    print("box:", info["box"])
     total = 0.0
     for t in range(50):
         obs, reward, terminated, truncated, info = env.step(env.action_space.sample())

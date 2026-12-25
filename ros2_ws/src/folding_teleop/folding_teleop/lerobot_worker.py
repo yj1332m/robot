@@ -48,16 +48,17 @@ CLOTH_POINT_NAMES = [
     f"cloth_keypoint_{k}_{axis}" for k in range(8) for axis in "xyz"
 ]
 
-# CarryEnv task points (8 xyz): per side object pos, vel, target pos, local x-axis.
+# CarryEnv task points (8 xyz): box pos/vel/target, orientation axes, angular
+# velocity, and left/right handle centres.
 CARRY_POINT_NAMES = [
-    f"{side}_object_{name}"
-    for side in ("right", "left")
-    for name in (
-        "x", "y", "z",
-        "vx", "vy", "vz",
-        "target_x", "target_y", "target_z",
-        "axis_x", "axis_y", "axis_z",
-    )
+    "box_pos_x", "box_pos_y", "box_pos_z",
+    "box_vel_x", "box_vel_y", "box_vel_z",
+    "box_target_x", "box_target_y", "box_target_z",
+    "box_axis_x_x", "box_axis_x_y", "box_axis_x_z",
+    "box_axis_y_x", "box_axis_y_y", "box_axis_y_z",
+    "box_angvel_x", "box_angvel_y", "box_angvel_z",
+    "left_handle_pos_x", "left_handle_pos_y", "left_handle_pos_z",
+    "right_handle_pos_x", "right_handle_pos_y", "right_handle_pos_z",
 ]
 
 STATE_NAMES = STATE_NAMES_BASE + CLOTH_POINT_NAMES
