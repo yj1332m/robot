@@ -386,6 +386,12 @@ class ArmControllerNode(Node):
         elif self._reset_time is not None:
             # Fresh post-reset state already received.
             self._reset_time = None
+        if self._q_measured is None and self._q_cmd is None:
+            # Wait for the first real /joint_states before seeding IK; seeding
+            # from READY_Q can pick the wrong IK branch for a custom reset
+            # pose such as CarryEnv's side-grasp carry_ready keyframe.
+            self._publish_status(stamp, "idle", False, 0.0, 0.0, None)
+            return
 
         target_unchanged = (
             self._last_target_pos is not None
