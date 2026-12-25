@@ -341,7 +341,8 @@ class CarryEnv(gym.Env):
         fr = params["friction"]
 
         mat_xml = """<material name="carry_bag_mat" rgba="0.20 0.55 0.85 1" />
-    <material name="carry_bag_handle_mat" rgba="0.12 0.12 0.14 1" />
+    <material name="carry_bag_opening_mat" rgba="0.025 0.025 0.03 1" />
+    <material name="carry_bag_handle_mat" rgba="0.85 0.55 0.18 1" />
     <material name="target_bag_mat" rgba="0.55 0.78 0.96 1" />"""
         if "</asset>" not in xml:
             raise RuntimeError("robot.xml template has no </asset> closing tag")
@@ -369,7 +370,7 @@ class CarryEnv(gym.Env):
             material="carry_bag_mat" {geom_attr} />
       <geom name="{BAG_OPENING_GEOM_NAME}" type="box" pos="0 0 {hz + 0.0015:.5f}"
             size="{hx * 0.82:.5f} {hy * 0.82:.5f} 0.0015"
-            material="carry_bag_handle_mat" contype="0" conaffinity="0" group="2" />
+            material="carry_bag_opening_mat" contype="0" conaffinity="0" group="2" />
       <!-- left side handle loop: bar along x + two posts at x=+-dx framing a hole opening to +y -->
       <geom name="carry_bag_handle_left_bar_geom" type="box" pos="0 {y_l:.5f} {bar_z_rel:.5f}"
             size="{bx:.5f} {by:.5f} {bz:.5f}" material="carry_bag_handle_mat" {geom_attr} />
@@ -419,6 +420,7 @@ class CarryEnv(gym.Env):
     def _apply_post_randomization(self, model: mujoco.MjModel, params: dict[str, Any]) -> None:
         mat_colors = {
             "carry_bag_mat": params["bag_rgb"],
+            "carry_bag_opening_mat": params.get("opening_rgb", [0.025, 0.025, 0.03]),
             "carry_bag_handle_mat": params["handle_rgb"],
             "target_bag_mat": params["target_rgb"],
             "table_top": params["table_rgb"],
@@ -474,10 +476,13 @@ class CarryEnv(gym.Env):
 
     def _sample_domain(self, randomized: bool, rng: np.random.Generator) -> dict[str, Any]:
         if randomized:
-            bag_rgb = _sample_color(rng, rng.uniform(0.0, 1.0))
+            bag_hue = float(rng.uniform(0.0, 1.0))
+            bag_rgb = _sample_color(rng, bag_hue)
             target_rgb = np.clip(0.55 * bag_rgb + 0.45 * np.array([1.0, 0.98, 0.88]), 0.0, 1.0)
-            handle_g = float(rng.uniform(0.08, 0.22))
-            handle_rgb = [handle_g, handle_g, handle_g * 1.1]
+            # Grips/handles are always a visible coloured material (never black,
+            # unlike the dark bag interior) and use a hue away from the bag.
+            handle_hue = (bag_hue + float(rng.uniform(0.30, 0.70))) % 1.0
+            handle_rgb = [float(v) for v in _sample_color(rng, handle_hue)]
             table_g = float(rng.uniform(0.68, 0.84))
             table_rgb = np.array(
                 [table_g * rng.uniform(0.95, 1.03), table_g * rng.uniform(0.93, 1.0), table_g * 0.90]
@@ -490,6 +495,7 @@ class CarryEnv(gym.Env):
                 "bag_rgb": [float(v) for v in bag_rgb],
                 "target_rgb": [float(v) for v in target_rgb],
                 "handle_rgb": [float(v) for v in handle_rgb],
+                "opening_rgb": [0.025, 0.025, 0.03],
                 "mass": float(rng.uniform(0.15, 0.40)),
                 "friction": [
                     float(rng.uniform(0.9, 1.6)),
@@ -521,7 +527,8 @@ class CarryEnv(gym.Env):
                 "pattern": "solid",
                 "bag_rgb": [0.20, 0.55, 0.85],
                 "target_rgb": [0.55, 0.78, 0.96],
-                "handle_rgb": [0.12, 0.12, 0.14],
+                "handle_rgb": [0.85, 0.55, 0.18],
+                "opening_rgb": [0.025, 0.025, 0.03],
                 "mass": 0.25,
                 "friction": [1.4, 0.05, 0.005],
                 "table_friction": [0.9, 0.02, 0.002],
@@ -1013,6 +1020,7 @@ class CarryEnv(gym.Env):
                 "bag_rgb": self._domain_params.get("bag_rgb"),
                 "target_rgb": self._domain_params.get("target_rgb"),
                 "handle_rgb": self._domain_params.get("handle_rgb"),
+                "opening_rgb": self._domain_params.get("opening_rgb"),
                 "mass": self._domain_params.get("mass"),
                 "friction": self._domain_params.get("friction"),
                 "table_friction": self._domain_params.get("table_friction"),
