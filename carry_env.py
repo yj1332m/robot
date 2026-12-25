@@ -10,21 +10,22 @@ lift together, carry the bag to the target zone, lower it, release and
 retract.  Reuses the same RM65 dual-arm robot, table, head/wrist cameras and
 the 14-dim action / 64-dim observation shapes as ``FoldingEnv``.
 
-The environment resets into a side-grasp-ready keyframe ``carry_ready``:
-both grippers are already horizontal, pointing inward at TCP
-(0.35, +-0.24, 1.20) just outboard of the side handles, open and clear of
-the bag.  The operator only translates inward (~12.6 cm) to insert the
-fingers through the side holes.
+The environment resets to the same vertical ``ready`` keyframe as
+``FoldingEnv`` (both grippers pointing down above the bag).  To grasp the bag
+from the sides, rotate the grippers horizontal pointing inward (VR controllers
+or equivalent orientation input), then slide them in from left/right.
 
 Gripper / handle geometry:
     With the gripper pointing inward (local z -> -y for left / +y for right,
     local y -> +z), the parallel jaws open vertically (~6.9 cm gap in z).
-    Each handle loop is a vertical rectangular ring in the x-z plane standing
-    on the bag top at y=+-0.14 m: top grip bar 9 cm (x) x 2 cm (y) x 2.5 cm (z)
-    at z=1.20 m, two posts 1.2 cm thick leave a 6.6 cm wide (x), 4.75 cm tall
-    (z) hole, large enough for the 3.2 cm wide finger pad to pass through.
-    The lower jaw goes under the bar through the hole and directly carries
-    the bag's weight; the upper jaw clamps from above.
+    Each handle loop is a vertical rectangular ring in the x-z plane on the
+    outer side face of the bag at y=+-0.18 m: top grip bar 9 cm (x) x 2 cm (y)
+    x 2.5 cm (z) at z=1.20 m, two posts 1.2 cm thick leave a 6.6 cm wide (x),
+    4.75 cm tall (z) hole, large enough for the 3.2 cm wide finger pad to pass
+    through.  The lower jaw goes under the bar through the hole and directly
+    carries the bag's weight; the upper jaw clamps from above.  The handle
+    y offset (0.18 m) keeps the side loops clear of the vertical-ready
+    grippers hovering above at y=+-0.14 m.
 
 Action space (Box, shape (14,), float32, normalized [-1, 1]):
     [right_arm_joint_1..6, left_arm_joint_1..6, right_gripper, left_gripper]
@@ -106,12 +107,12 @@ MODEL_PATH = str(Path(__file__).resolve().with_name("robot.xml"))
 BAG_HALF_EXTENTS = np.array([0.045, 0.170, 0.060], dtype=np.float64)
 BAG_REST_Z = TABLE_Z + float(BAG_HALF_EXTENTS[2])
 
-# Loop handles: two vertical rings on the bag top at y = +-0.14, one on each
+# Loop handles: two vertical rings on the outer side faces at y = +-0.18, one on each
 # side of the bag, whose holes face outward along +-y (left ring opens to +y,
 # right ring opens to -y).  The grip bar runs along x (9 x 2 x 2.5 cm) at
 # z=1.20; the grippers approach from the two sides inward (left arm points -y,
 # right arm points +y).
-HANDLE_Y_OFFSET = 0.140               # left +, right - (matches ready grippers)
+HANDLE_Y_OFFSET = 0.180               # left +, right - (outer side faces of the bag)
 HANDLE_BAR_Z = 1.200                  # world z of grip-bar centre
 HANDLE_BAR_HALF_EXTENTS = np.array([0.045, 0.010, 0.0125], dtype=np.float64)
 HANDLE_POST_HALF_EXTENTS = np.array([0.006, 0.010, 0.025], dtype=np.float64)
@@ -128,19 +129,6 @@ HANDLE_POST_Z_REL = (
 GRASP_SITE_SIDE_OFFSET = 0.026
 GRASP_SITE_X_OFFSET = GRASP_SITE_SIDE_OFFSET  # backwards-compatible alias
 GRASP_SITE_Z = HANDLE_BAR_Z
-
-# CarryEnv starts in a side-grasp-ready pose: both grippers are already
-# horizontal and pointing inward (left arm -y, right arm +y) just outboard of
-# the two side handles, so the operator only translates inward to insert the
-# fingers through the side holes.  This pose is injected as the "carry_ready"
-# keyframe (the folding env keeps the vertical "ready" keyframe).
-CARRY_READY_KEYFRAME = "carry_ready"
-CARRY_READY_SITE_XY = (0.350, 0.240)
-CARRY_READY_Z = 1.200
-CARRY_READY_Q = {
-    "right": [1.010, 0.944, 0.426, 0.0, 1.771, -0.561],
-    "left": [-1.010, 0.944, 0.426, 0.0, 1.771, 3.703],
-}
 
 # Default task layout (table coordinates, x forward / y left).
 DEFAULT_START_XY = np.array([0.350, 0.0], dtype=np.float64)
@@ -426,17 +414,6 @@ class CarryEnv(gym.Env):
             raise RuntimeError("carry_env XML marker missing")
         xml = xml.replace(marker, bag_xml + zone_xml(), 1)
 
-        # Side-grasp-ready keyframe (right arm 6, camera, grippers, left arm 6, camera, grippers).
-        qr = CARRY_READY_Q["right"]
-        ql = CARRY_READY_Q["left"]
-        q_list = list(qr) + [0.8, 0.0, 0.0] + list(ql) + [0.8, 0.0, 0.0]
-        q_str = " ".join(f"{float(v):.5f}" for v in q_list)
-        carry_key = (
-            f'    <key name="{CARRY_READY_KEYFRAME}" qpos="{q_str}" ctrl="{q_str}" />\n'
-        )
-        if "</keyframe>" not in xml:
-            raise RuntimeError("robot.xml template has no </keyframe> closing tag")
-        xml = xml.replace("</keyframe>", carry_key + "  </keyframe>", 1)
         return xml
 
     def _apply_post_randomization(self, model: mujoco.MjModel, params: dict[str, Any]) -> None:
@@ -663,9 +640,7 @@ class CarryEnv(gym.Env):
                 raise ValueError(f"target marker geom target_bag_{suffix} not found")
             self._target_gids[suffix] = int(gid)
 
-        self._ready_key = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_KEY, CARRY_READY_KEYFRAME)
-        if self._ready_key < 0:
-            self._ready_key = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_KEY, READY_KEYFRAME)
+        self._ready_key = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_KEY, READY_KEYFRAME)
         if self._ready_key < 0:
             self._ready_key = -1
 
