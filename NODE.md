@@ -233,8 +233,8 @@ policy_node（策略推理节点）──► /right_arm/joint_trajectory + /left
 | `/sim/cloth_state`（衣物状态） | `std_msgs/String`（字符串消息，JSON） | 30 Hz | `fold_progress`（折叠进度 0~1）、`success`（是否折好）、`kp_score`（关键点贴合度）、`flat_score`（贴桌平整度）、`group_errors`（各部位关键点误差）、`cloth_centroid`（衣物质心）、`cloth_z_min/max`（布料最低/最高高度）、`keypoints`（8 个关键点坐标）、`tcp_pos`（两臂 TCP 位置）、`tcp_zaxis`（夹爪朝向轴）、`garment`（当前衣服名）、`domain`（本次域随机化参数） |
 | `/sim/status`（仿真状态） | `std_msgs/String`（字符串消息，JSON） | 30 Hz | `sim_time`（仿真时间）、`steps`（步数）、`ncon`（接触数）、`reward`（奖励）、`terminated/truncated`（终止/截断）、`success`（成功）、`rtf`（实时倍率）、`reset_count`（重置次数）、`garment`、`domain` 等 |
 | `/sim/observation`（仿真观测向量） | `std_msgs/Float32MultiArray`（浮点数组消息） | 30 Hz | 与 Gym 环境一致的 64 维观测（12 臂关节角 + 12 臂关节速度 + 2 夹爪开度 + 2 夹爪速度 + 6 TCP 位置 + 6 TCP 朝向轴 + 24 衣物关键点坐标） |
-| `/camera/color/image_raw`（相机彩色图像） | `sensor_msgs/Image`（图像消息） | 5 Hz（可配，录制建议设 10） | 头部仿真相机 `head_camera` RGB 图像（`rgb8`，默认 640×480）；装在躯干顶部，朝前下方看桌面；可用 `camera_name:=overhead_camera` 切回俯视相机 |
-| `/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`（左右腕部相机图像） | `sensor_msgs/Image`（图像消息） | 同相机帧率 | 挂在模型原有 `left_camera_link`/`right_camera_link` 上的 `left_wrist_camera`/`right_wrist_camera`，`rgb8` 同分辨率；`wrist_cameras:=false` 可关闭；帧 `frame_id` 为相机名 |
+| `/camera/color/image_raw`（相机彩色图像） | `sensor_msgs/Image`（图像消息） | 10 Hz（按控制步数固定节拍） | 头部仿真相机 `head_camera` RGB 图像（`rgb8`，默认 640×480）；装于躯干上方加高支架（世界高度约 1.92 m），向下俯视约 72°，画面完整覆盖抓取和放置区域；可用 `camera_name:=overhead_camera` 切回俯视相机 |
+| `/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`（左右腕部相机图像） | `sensor_msgs/Image`（图像消息） | 同相机帧率 | 挂在模型原有 `left_camera_link`/`right_camera_link` 上的 `left_wrist_camera`/`right_wrist_camera`，`rgb8`，默认 320×240（`wrist_image_width/height`）；`wrist_cameras:=false` 可关闭；帧 `frame_id` 为相机名 |
 
 ---
 
@@ -246,7 +246,7 @@ policy_node（策略推理节点）──► /right_arm/joint_trajectory + /left
 |---|---|---|
 | `observation.state` | `float32[64]` | `/sim/observation`（与 `FoldingEnv` 64 维观测完全一致） |
 | `observation.images.head`（`image_key` 可配，默认 `head`） | video (480, 640, 3) | `/camera/color/image_raw`（默认 `head_camera` 仿真头部相机 RGB） |
-| `observation.images.left_wrist`、`observation.images.right_wrist`（`wrist_cameras=true` 时默认） | video (480, 640, 3) | `/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`（左右腕部相机 RGB） |
+| `observation.images.left_wrist`、`observation.images.right_wrist`（`wrist_cameras=true` 时默认） | video (240, 320, 3)（默认；可由 `wrist_image_width/height` 配置） | `/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`（左右腕部相机 RGB） |
 | `action` | `float32[14]` | `[right_arm_joint_1..6, left_arm_joint_1..6, right_gripper, left_gripper]`，关节用关节限位归一化到 [-1, 1]，夹爪 `1 - 2*open`（-1 全开、+1 全闭），与 `FoldingEnv` 动作空间一致 |
 
 **实现文件**：`ros2_ws/src/folding_teleop/folding_teleop/data_recorder_node.py`（ROS 节点，Python 3.10）+ `lerobot_worker.py`（写盘子进程，运行在 `~/桌面/robot/.venv-lerobot` 的 Python 3.12 中，使用官方 `lerobot` 的 `LeRobotDataset`）
@@ -437,21 +437,22 @@ ros2 launch folding_teleop policy.launch.py \
 
 ## 11. 关于摄像头（三路相机：头部 + 左右腕部）
 
-当前仿真提供三路相机，**头部相机位置未改动**，并利用机器人模型里已有的左右腕部相机连杆新增了两个腕部相机：
+当前仿真提供三路相机：头部相机已加高并更向下俯视（解决搬运测试时画面太低、积木被夹爪/桌面边缘挡住的问题），左右腕部相机挂在模型已有的相机连杆上：
 
 1. **`robot.xml`**：
-   - 头部 `head_camera` 仍在躯干顶部（位置/朝向不变）。
+   - 头部 `head_camera` 改为装在躯干上方加高支架上：躯干局部 `pos="0.12 0 0.80"`（世界约 x=0.12, z=1.92），俯仰约 72° 向下（`xyaxes="0 -1 0 0.951057 0 0.309017"`），`fovy=48`；同步移动了 `head_camera_post`/`head_camera_body` 视觉 geom。
    - 模型原有 `right_camera_link` / `left_camera_link`（属于 `*_camera_rolink`，带 `*_camera_joint` 转动关节）内新增 `<camera name="right_wrist_camera" ...>`、`<camera name="left_wrist_camera" ...>`（局部 `pos="0 0 0.021" quat="0 0 1 0" fovy="70"`）。
    - `ready` 关键帧把两个 `*_camera_joint` 设为 `0.8` rad（约 46°），腕部相机在 ready 姿态下能同时看到夹爪指尖与桌面/衣物；`home` 关键帧保持 0。
    - 渲染时隐藏 debug `grasp_site`（红色球标记），避免遮挡腕部画面。
 2. **`folding_env.py`**：`FoldingEnv(..., render_camera="head_camera", extra_render_cameras=[...])` 支持多相机，`render()` 仍返回主相机，`render_all()` 返回 `{camera_name: HxWx3 rgb}`；`robot.xml` 中若相机名不存在会报错。
 3. **`folding_sim`（`sim_worker.py` + `sim_robot_node.py` + `folding_sim.yaml`）**：
    - `wrist_cameras: true`（默认）：worker 一次渲染三路，返回 `images` 列表 + 拼接的 RGB payload（仍保留首路 `image` 字段兼容）；节点发布 `/camera/color/image_raw`（头部）、`/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`（`frame_id` 为相机名）；`wrist_cameras:=false` 仅发头部。
-   - 三路共用 `image_width/height` 和 `camera_fps`；若性能吃紧跟 `wrist_cameras:=false` 或降分辨率/帧率。
+   - 头部用 `image_width/height`（默认 640×480），腕部用 `wrist_image_width/height`（默认 320×240，降低带宽和 rqt 显示延迟）；相机按控制步数固定节拍渲染（30 Hz 控制 / 3 = 10 Hz），帧间隔均匀，避免 wall-clock 调度导致的忽快忽慢。
+   - MuJoCo 渲染支持按相机不同分辨率（`extra_camera_sizes`）；worker/节点仍把多路图像放在同一次响应中发布。
    - 仿真发布 `Image.data` 使用 `array.array('B')` 赋值（避免 rclpy 逐字节转换导致 3 路图像发布拖慢仿真，实测三路相机 + viewer 下 RTF ≈ 1.0）。
 4. **`data_recorder_node` / `lerobot_worker.py`**：
    - 录制头部 `image_key`（默认 `head`）及 `wrist_cameras=true` 时的 `left_wrist` / `right_wrist`，LeRobot 数据集特征为 `observation.images.head`、`observation.images.left_wrist`、`observation.images.right_wrist`（每条相机一段 mp4），每帧需要三路图像都属于最新才记录。
-   - 新 schema 与旧单相机数据集不兼容；默认 `dataset_root` 改为 `datasets/dual_arm_folding_3cam`，旧目录保留但不要混用。
+   - 新 schema 与旧单相机数据集不兼容；默认 `dataset_root` 改为 `datasets/dual_arm_folding_3cam`，旧目录保留但不要混用。注意：头部相机视角和默认腕部分辨率（320×240）已更新，旧的三相机数据集（头部旧视角或腕部 640×480）不能直接 resume 到新数据集；需要新目录重新录制（或在 yaml 里把 `wrist_image_width/height` 设为 640/480 以匹配旧腕部尺寸，但头部视角仍不同）。
 5. **`policy_node` / `lerobot_policy_worker.py`**：
    - 启动时读取 checkpoint 的 `image_features`，自动订阅所需相机话题（单相机 checkpoint 只订阅头部；三相机 checkpoint 订阅三路），worker 一次接收所有图像并一起送入 LeRobot preprocessor/policy；若 checkpoint 需要腕部但 `wrist_cameras=false` 或话题缺失会启动报错并提示。
    - 训练数据集有三路视频时，ACT/Diffusion 会为每路相机建视觉编码器；推理分辨率可与训练不同（LeRobot preprocessor 自动处理/缩放到模型输入尺寸）。
@@ -488,7 +489,7 @@ ros2 launch folding_teleop policy.launch.py \
 
 `CarryEnv` 是比叠衣服简单的刚性物体搬运环境，复用 `robot.xml` 的 RM65 双臂、桌子、三路相机与 `ready` 关键帧：
 
-- **场景**：加载模板时删除布料 `flexcomp` 块，注入两个带 `freejoint` 的刚性积木（右橙 `carry_object_right`、左蓝 `carry_object_left`，尺寸 4.4×4.4×5.0 cm）以及两块同色目标框（4 条细边框 geom，纯视觉无碰撞）。`CarryEnv._update_target_markers()` 每次 reset 把目标框移动到随机/指定目标位置。
+- **场景**：加载模板时删除布料 `flexcomp` 块，注入两个带 `freejoint` 的刚性积木（右橙 `carry_object_right`、左蓝 `carry_object_left`，尺寸 4.4×4.4×5.0 cm）以及两块同色目标框（4 条细边框 geom，纯视觉无碰撞）。默认积木起点在外侧通道（x≈0.295, y≈±0.36）、目标框在靠内（x≈0.39, y≈±0.20），保证头部相机画面中能清楚看到积木；`randomize=True` 时起点 x∈[0.255,0.315], |y|∈[0.30,0.40]，目标 x∈[0.365,0.405], |y|∈[0.16,0.28] 且起终点距离 ≥10 cm。`CarryEnv._update_target_markers()` 每次 reset 把目标框移动到随机/指定目标位置。
 - **动作/观测**：动作 `14` 维与 `FoldingEnv` 完全一致；观测 `64` 维前 40 维相同，后 24 维为任务点（每侧 4 个 xyz：积木位置、线速度、目标框中心、积木本地 x 轴朝向）：
   - `0 right_object_pos`、`1 right_object_vel`、`2 right_target_pos`、`3 right_object_axis_x`
   - `4..7` 左侧对应四项

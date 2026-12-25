@@ -15,8 +15,9 @@
         Resting flat at (0.28, 0, 1.022); collar toward the robot (x = 0.18), hem at x = 0.38,
         sleeves to y = +-0.19. Grasp points on the hem corners and sleeve tips are reachable
         top-down by both arms.
-      * Cameras: head_camera (simulated head-mounted camera on the torso, default
-        perception camera), overhead_camera (top-down) and scene_camera (angled demo view).
+      * Cameras: head_camera (raised simulated head camera above the torso, default
+        perception camera), left/right_wrist_camera, overhead_camera (top-down) and
+        scene_camera (angled demo view).
 
     MuJoCo 4 specifics:
       * <elasticity> on flexes requires integrator="discrete"; Newton + tolerance 1e-6 is used.
@@ -185,10 +186,10 @@
         <geom name="torso_band_geom" type="mesh" mesh="torso_band" material="torso_black" class="deco" />
         <geom name="torso_upper_geom" type="mesh" mesh="torso_upper" material="torso_white" class="deco" />
         <geom name="torso_top_plate" type="box" pos="0 0 0.454" size="0.08 0.14 0.006" material="torso_gray" class="deco" />
-        <!-- Simulated head-mounted camera (looking forward/down at the table, 62 deg pitch) -->
-        <geom name="head_camera_post" type="cylinder" fromto="0.08 0 0.455 0.08 0 0.585" size="0.012" material="column_dark" class="deco" />
-        <geom name="head_camera_body" type="box" pos="0.08 0 0.60" size="0.02 0.045 0.022" material="camera_dark" class="deco" />
-        <camera name="head_camera" pos="0.102 0 0.60" xyaxes="0 -1 0 0.882948 0 0.469472" fovy="48" />
+        <!-- Simulated head-mounted camera (raised mast above the torso, looking forward/down at the table, 72 deg pitch) -->
+        <geom name="head_camera_post" type="cylinder" fromto="0.09 0 0.455 0.09 0 0.780" size="0.012" material="column_dark" class="deco" />
+        <geom name="head_camera_body" type="box" pos="0.10 0 0.80" size="0.02 0.045 0.022" material="camera_dark" class="deco" />
+        <camera name="head_camera" pos="0.12 0 0.80" xyaxes="0 -1 0 0.951057 0 0.309017" fovy="48" />
         <geom name="torso_mount_bracket" type="box" pos="-0.06 0 -0.025" size="0.055 0.1 0.025" material="column_dark" class="deco" />
         <body name="right_arm_base" pos="0 -0.09 0.3" quat="0.5 0.5 -0.5 0.5">
           <inertial pos="-0.00049987 -0.000052709 0.060019" quat="1 0 0 0" mass="1.862" diaginertia="0.0017232 0.0017051 0.00090158" />

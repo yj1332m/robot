@@ -20,7 +20,9 @@ sim_robot_node:
     right_wrist_camera_topic: "/camera/right_wrist/image_raw"
     image_width: 640
     image_height: 480
-    camera_fps: 5.0
+    wrist_image_width: 320    # wrist cameras use smaller frames (lower latency, less bandwidth)
+    wrist_image_height: 240
+    camera_fps: 10.0            # head + wrist cameras; rendered on control-step cadence
     joint_states_topic: "/joint_states"
     cloth_state_topic: "/sim/cloth_state"
     status_topic: "/sim/status"

@@ -121,7 +121,7 @@ class SimRobotNode(Node):
         self._step_count = 0
         self._episode_count = 0
         self._camera_frames = 0
-        self._next_camera_time = 0.0
+        self._camera_tick = 0
         self._last_step_wall: Optional[float] = None
         self._last_sim_time = 0.0
         self._rtf = 0.0
@@ -222,6 +222,8 @@ class SimRobotNode(Node):
             "right_wrist_camera_topic": "/camera/right_wrist/image_raw",
             "image_width": 640,
             "image_height": 480,
+            "wrist_image_width": 320,
+            "wrist_image_height": 240,
             "camera_fps": 5.0,
             "joint_states_topic": "/joint_states",
             "cloth_state_topic": "/sim/cloth_state",
@@ -263,7 +265,16 @@ class SimRobotNode(Node):
         self._right_wrist_camera_topic = str(gp("right_wrist_camera_topic").value)
         self._image_width = int(gp("image_width").value)
         self._image_height = int(gp("image_height").value)
+        self._wrist_image_width = int(gp("wrist_image_width").value)
+        self._wrist_image_height = int(gp("wrist_image_height").value)
+        if self._image_width <= 0 or self._image_height <= 0:
+            raise ValueError("image_width/image_height must be positive")
+        if self._wrist_image_width <= 0 or self._wrist_image_height <= 0:
+            raise ValueError("wrist_image_width/wrist_image_height must be positive")
         self._camera_fps = max(0.1, float(gp("camera_fps").value))
+        # Render on an exact control-step cadence (e.g. 30 Hz / 3 = 10 Hz) so
+        # camera frames arrive at regular intervals without wall-clock jitter.
+        self._camera_period_steps = max(1, int(round(self._control_rate / self._camera_fps)))
         self._joint_states_topic = str(gp("joint_states_topic").value)
         self._cloth_state_topic = str(gp("cloth_state_topic").value)
         self._status_topic = str(gp("status_topic").value)
@@ -343,7 +354,11 @@ class SimRobotNode(Node):
         if self._publish_camera:
             cmd += ["--render"]
             if self._wrist_cameras:
-                cmd += ["--wrist-cameras"]
+                cmd += [
+                    "--wrist-cameras",
+                    "--wrist-width", str(self._wrist_image_width),
+                    "--wrist-height", str(self._wrist_image_height),
+                ]
         if self._show_viewer:
             cmd += ["--viewer", "--viewer-camera", self._viewer_camera]
         if self._model_param:
@@ -515,7 +530,7 @@ class SimRobotNode(Node):
                 self._last_step_wall = None
                 self._last_sim_time = float(self._last_info.get("sim_time", 0.0))
                 self._rtf = 0.0
-                self._next_camera_time = 0.0
+                self._camera_tick = 0
                 self._sync_targets_from_state()
                 self._publish_all()
         progress = float(
@@ -580,10 +595,11 @@ class SimRobotNode(Node):
                 with self._lock:
                     now = time.monotonic()
                     action = self._build_action(now)
-                    render_due = bool(self._publish_camera) and now >= self._next_camera_time
-                    if render_due:
-                        interval = 1.0 / self._camera_fps
-                        self._next_camera_time = max(self._next_camera_time + interval, now + interval)
+                    if self._publish_camera:
+                        render_due = (self._camera_tick % self._camera_period_steps == 0)
+                        self._camera_tick += 1
+                    else:
+                        render_due = False
                 resp, payload = self._worker_call(
                     {"cmd": "step", "action": action, "render": render_due}
                 )

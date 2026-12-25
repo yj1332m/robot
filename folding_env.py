@@ -423,6 +423,7 @@ class FoldingEnv(gym.Env):
         domain_randomization: bool = False,
         render_camera: str = "head_camera",
         extra_render_cameras: Optional[Sequence[str]] = None,
+        extra_camera_sizes: Optional[dict[str, tuple[int, int]]] = None,
         render_size: tuple[int, int] = (480, 640),
         progress_scale: float = 10.0,
         success_bonus: float = 10.0,
@@ -469,13 +470,26 @@ class FoldingEnv(gym.Env):
             raise ValueError("extra_render_cameras contains duplicate names")
         self.extra_render_cameras = extras
         self.render_cameras = [self.render_camera] + extras
-        self.render_size = tuple(render_size)
+        self.render_size = tuple(int(v) for v in render_size)
+        sizes: dict[str, tuple[int, int]] = {}
+        for name, wh in (extra_camera_sizes or {}).items():
+            name = str(name)
+            if name not in self.render_cameras:
+                raise ValueError(
+                    f"extra_camera_sizes has unknown camera {name!r}; "
+                    f"render cameras are {self.render_cameras}"
+                )
+            h, w = int(wh[0]), int(wh[1])
+            if h <= 0 or w <= 0:
+                raise ValueError(f"invalid render size for {name!r}: {(h, w)}")
+            sizes[name] = (h, w)
+        self.extra_camera_sizes = sizes
         self.progress_scale = float(progress_scale)
         self.success_bonus = float(success_bonus)
         self.action_penalty = float(action_penalty)
         self.time_penalty = float(time_penalty)
 
-        self._renderer = None
+        self._renderers: dict[tuple[int, int], mujoco.Renderer] = {}
         # Hide debug sites (e.g. grasp_site red markers) from rendered camera images.
         self._render_option = mujoco.MjvOption()
         self._render_option.sitegroup[:] = 0
@@ -680,12 +694,12 @@ class FoldingEnv(gym.Env):
         self._garment_name = spec.name
         self._domain_params = dict(params)
         self._model_randomized = bool(params.get("randomized", False))
-        if self._renderer is not None:
+        for renderer in list(self._renderers.values()):
             try:
-                self._renderer.close()
+                renderer.close()
             except Exception:
                 pass
-            self._renderer = None
+        self._renderers.clear()
         if self._viewer is not None:
             try:
                 self._viewer.close()
@@ -1079,12 +1093,13 @@ class FoldingEnv(gym.Env):
         if self._viewer.is_running():
             self._viewer.sync()
 
-    def _ensure_renderer(self):
-        if self._renderer is None:
-            self._renderer = mujoco.Renderer(
-                self.model, height=self.render_size[0], width=self.render_size[1]
-            )
-        return self._renderer
+    def _ensure_renderer(self, size: Optional[tuple[int, int]] = None):
+        size = tuple(int(v) for v in (size if size is not None else self.render_size))
+        renderer = self._renderers.get(size)
+        if renderer is None:
+            renderer = mujoco.Renderer(self.model, height=size[0], width=size[1])
+            self._renderers[size] = renderer
+        return renderer
 
     def render(self):
         if self.render_mode is None:
@@ -1093,7 +1108,8 @@ class FoldingEnv(gym.Env):
             self._sync_viewer()
             return None
         if self.render_mode == "rgb_array":
-            renderer = self._ensure_renderer()
+            size = self.extra_camera_sizes.get(self.render_camera, self.render_size)
+            renderer = self._ensure_renderer(size)
             renderer.update_scene(self.data, camera=self._cam_id, scene_option=self._render_option)
             return renderer.render()
         return None
@@ -1102,9 +1118,10 @@ class FoldingEnv(gym.Env):
         """Render every configured camera (primary first, then extras)."""
         if self.render_mode != "rgb_array":
             return {}
-        renderer = self._ensure_renderer()
         images: dict[str, np.ndarray] = {}
         for name in self.render_cameras:
+            size = self.extra_camera_sizes.get(name, self.render_size)
+            renderer = self._ensure_renderer(size)
             renderer.update_scene(
                 self.data, camera=self._cam_ids[name], scene_option=self._render_option
             )
@@ -1112,9 +1129,12 @@ class FoldingEnv(gym.Env):
         return images
 
     def close(self) -> None:
-        if self._renderer is not None:
-            self._renderer.close()
-            self._renderer = None
+        for renderer in list(self._renderers.values()):
+            try:
+                renderer.close()
+            except Exception:
+                pass
+        self._renderers.clear()
         if self._viewer is not None:
             try:
                 self._viewer.close()

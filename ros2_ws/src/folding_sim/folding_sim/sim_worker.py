@@ -143,6 +143,13 @@ class Worker:
         extra_render_cameras = (
             ["left_wrist_camera", "right_wrist_camera"] if getattr(args, "wrist_cameras", False) else []
         )
+        extra_camera_sizes = {}
+        if extra_render_cameras:
+            ww = int(getattr(args, "wrist_width", 320))
+            wh = int(getattr(args, "wrist_height", 240))
+            if ww <= 0 or wh <= 0:
+                raise ValueError(f"invalid wrist camera dimensions: {ww}x{wh}")
+            extra_camera_sizes = {cam: (wh, ww) for cam in extra_render_cameras}
         self.env_type = str(getattr(args, "env_type", "folding") or "folding").strip().lower()
         env_kwargs = dict(
             model_path=model_path,
@@ -154,6 +161,7 @@ class Worker:
             render_mode="rgb_array" if args.render else None,
             render_camera=args.camera_name,
             extra_render_cameras=extra_render_cameras,
+            extra_camera_sizes=extra_camera_sizes,
             render_size=(int(args.camera_height), int(args.camera_width)),
         )
         if self.env_type == "carry":
@@ -437,8 +445,10 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--wrist-cameras",
         action="store_true",
-        help="also render left_wrist_camera and right_wrist_camera (same resolution)",
+        help="also render left_wrist_camera and right_wrist_camera",
     )
+    parser.add_argument("--wrist-width", type=int, default=320, help="wrist camera image width")
+    parser.add_argument("--wrist-height", type=int, default=240, help="wrist camera image height")
     args = parser.parse_args(argv)
 
     stdin = sys.stdin.buffer

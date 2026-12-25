@@ -86,13 +86,15 @@ OBJECT_HALF_EXTENTS = np.array([0.022, 0.022, 0.025], dtype=np.float64)
 OBJECT_REST_Z = TABLE_Z + float(OBJECT_HALF_EXTENTS[2])
 
 # Default task layout (table coordinates, x forward / y left).
+# Blocks start in outer lanes (clearly visible in the head camera, away from
+# the ready-pose grippers) and are carried to target zones closer to the centre.
 DEFAULT_STARTS = {
-    "right": np.array([0.285, -0.20], dtype=np.float64),
-    "left": np.array([0.285, 0.20], dtype=np.float64),
+    "right": np.array([0.295, -0.36], dtype=np.float64),
+    "left": np.array([0.295, 0.36], dtype=np.float64),
 }
 DEFAULT_TARGETS = {
-    "right": np.array([0.405, -0.20], dtype=np.float64),
-    "left": np.array([0.405, 0.20], dtype=np.float64),
+    "right": np.array([0.390, -0.20], dtype=np.float64),
+    "left": np.array([0.390, 0.20], dtype=np.float64),
 }
 
 # Target zone marker / success region (metres).
@@ -186,6 +188,7 @@ class CarryEnv(gym.Env):
         domain_randomization: bool = False,
         render_camera: str = "head_camera",
         extra_render_cameras: Optional[Sequence[str]] = None,
+        extra_camera_sizes: Optional[dict[str, tuple[int, int]]] = None,
         render_size: tuple[int, int] = (480, 640),
         progress_scale: float = 15.0,
         success_bonus: float = 15.0,
@@ -218,13 +221,26 @@ class CarryEnv(gym.Env):
             raise ValueError("extra_render_cameras contains duplicate names")
         self.extra_render_cameras = extras
         self.render_cameras = [self.render_camera] + extras
-        self.render_size = tuple(render_size)
+        self.render_size = tuple(int(v) for v in render_size)
+        sizes: dict[str, tuple[int, int]] = {}
+        for name, wh in (extra_camera_sizes or {}).items():
+            name = str(name)
+            if name not in self.render_cameras:
+                raise ValueError(
+                    f"extra_camera_sizes has unknown camera {name!r}; "
+                    f"render cameras are {self.render_cameras}"
+                )
+            h, w = int(wh[0]), int(wh[1])
+            if h <= 0 or w <= 0:
+                raise ValueError(f"invalid render size for {name!r}: {(h, w)}")
+            sizes[name] = (h, w)
+        self.extra_camera_sizes = sizes
         self.progress_scale = float(progress_scale)
         self.success_bonus = float(success_bonus)
         self.action_penalty = float(action_penalty)
         self.time_penalty = float(time_penalty)
 
-        self._renderer = None
+        self._renderers: dict[tuple[int, int], mujoco.Renderer] = {}
         self._render_option = mujoco.MjvOption()
         self._render_option.sitegroup[:] = 0
         self._viewer = None
@@ -471,12 +487,12 @@ class CarryEnv(gym.Env):
         self.data = mujoco.MjData(model)
         self._domain_params = dict(params)
         self._model_randomized = bool(params.get("randomized", False))
-        if self._renderer is not None:
+        for renderer in list(self._renderers.values()):
             try:
-                self._renderer.close()
+                renderer.close()
             except Exception:
                 pass
-            self._renderer = None
+        self._renderers.clear()
         self._setup_indices()
         self._setup_spaces()
         self._dt = float(self.model.opt.timestep) * self.frame_skip
@@ -800,20 +816,20 @@ class CarryEnv(gym.Env):
         for side, sign in (("right", -1.0), ("left", 1.0)):
             s_xy = np.array(
                 [
-                    float(self.np_random.uniform(0.255, 0.310)),
-                    sign * float(self.np_random.uniform(0.15, 0.26)),
+                    float(self.np_random.uniform(0.255, 0.315)),
+                    sign * float(self.np_random.uniform(0.30, 0.40)),
                 ],
                 dtype=np.float64,
             )
             for _attempt in range(30):
                 t_xy = np.array(
                     [
-                        float(self.np_random.uniform(0.365, 0.415)),
-                        sign * float(self.np_random.uniform(0.15, 0.255)),
+                        float(self.np_random.uniform(0.365, 0.405)),
+                        sign * float(self.np_random.uniform(0.16, 0.28)),
                     ],
                     dtype=np.float64,
                 )
-                if np.linalg.norm(t_xy - s_xy) >= 0.09:
+                if np.linalg.norm(t_xy - s_xy) >= 0.10:
                     break
             starts[side] = s_xy
             targets[side] = t_xy
@@ -943,18 +959,20 @@ class CarryEnv(gym.Env):
         }
 
     # ------------------------------------------------------------- rendering
-    def _ensure_renderer(self):
-        if self._renderer is None:
-            self._renderer = mujoco.Renderer(
-                self.model, height=self.render_size[0], width=self.render_size[1]
-            )
-        return self._renderer
+    def _ensure_renderer(self, size: Optional[tuple[int, int]] = None):
+        size = tuple(int(v) for v in (size if size is not None else self.render_size))
+        renderer = self._renderers.get(size)
+        if renderer is None:
+            renderer = mujoco.Renderer(self.model, height=size[0], width=size[1])
+            self._renderers[size] = renderer
+        return renderer
 
     def render(self):
         if self.render_mode is None:
             return None
         if self.render_mode == "rgb_array":
-            renderer = self._ensure_renderer()
+            size = self.extra_camera_sizes.get(self.render_camera, self.render_size)
+            renderer = self._ensure_renderer(size)
             renderer.update_scene(self.data, camera=self._cam_id, scene_option=self._render_option)
             return renderer.render()
         return None
@@ -963,9 +981,10 @@ class CarryEnv(gym.Env):
         """Render every configured camera (primary first, then extras)."""
         if self.render_mode != "rgb_array":
             return {}
-        renderer = self._ensure_renderer()
         images: dict[str, np.ndarray] = {}
         for name in self.render_cameras:
+            size = self.extra_camera_sizes.get(name, self.render_size)
+            renderer = self._ensure_renderer(size)
             renderer.update_scene(
                 self.data, camera=self._cam_ids[name], scene_option=self._render_option
             )
@@ -973,12 +992,12 @@ class CarryEnv(gym.Env):
         return images
 
     def close(self) -> None:
-        if self._renderer is not None:
+        for renderer in list(self._renderers.values()):
             try:
-                self._renderer.close()
+                renderer.close()
             except Exception:
                 pass
-            self._renderer = None
+        self._renderers.clear()
 
 
 try:

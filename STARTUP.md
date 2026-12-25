@@ -39,7 +39,7 @@ ros2 run folding_sim sim_robot_node --ros-args \
   [sim_robot_node]: reset (startup): episode=1 ...
   ```
 - 会弹出 `MuJoCo : dual_arm_folding_env` 窗口，默认显示**头部相机 `head_camera` 视角**（与录制进数据集的画面一致）；想用自由观察相机（左键旋转、右键平移、滚轮缩放）加 `-p viewer_camera:=free`。同时开窗口和相机渲染会自动用 GLFW 渲染。
-- 仿真同时发布三路相机：头部 `/camera/color/image_raw` 和左右腕部 `/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`（腕部相机挂在模型原有 `left_camera_link`/`right_camera_link` 上，`ready` 姿态下相机关节 0.8 rad；加 `-p wrist_cameras:=false` 可只发头部）。
+- 仿真同时发布三路相机：头部 `/camera/color/image_raw`（640×480，相机已抬高俯视，完整看到抓取/放置区域）和左右腕部 `/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`（320×240，降低带宽和延迟；挂在模型原有 `left_camera_link`/`right_camera_link` 上，`ready` 姿态下相机关节 0.8 rad；加 `-p wrist_cameras:=false` 可只发头部；可用 `wrist_image_width`/`wrist_image_height` 调整）。三路相机按 10 Hz 固定节拍同步发布。
 - 默认每次重置会随机换衣服（t恤/长袖/卫衣/毛巾/裤子/小t恤）并随机化颜色纹理、光照、摩擦/刚度等（`garment:=random`、`domain_randomization:=true`）；想固定单一衣服可加 `-p garment:=tshirt -p domain_randomization:=false`。
 - 不需要窗口就把 `-p show_viewer:=true` 去掉；相机图像默认来自仿真头部相机 `head_camera`（`publish_camera` 默认 true，关掉可加快仿真实时率；想切回俯视相机加 `-p camera_name:=overhead_camera`；窗口视角可用 `-p viewer_camera:=free` 切回自由相机）。
 
@@ -180,7 +180,7 @@ ros2 run rqt_image_view rqt_image_view /camera/color/image_raw
 ros2 run rqt_image_view rqt_image_view /camera/left_wrist/image_raw
 ros2 run rqt_image_view rqt_image_view /camera/right_wrist/image_raw
 ```
-> 注意：腕部相机画面适合确认夹爪指尖与衣物的精确相对位置；头部相机位置未改动，MuJoCo 仿真窗口仍显示头部视角。
+> 注意：头部相机已加高并更向下俯视，MuJoCo 仿真窗口仍显示头部视角；腕部相机默认 320×240 以降低延迟，适合确认夹爪指尖与物体的精确相对位置。
 
 ---
 
@@ -226,7 +226,7 @@ ros2 launch folding_teleop data_recorder.launch.py
   ros2 topic pub --once /data_recorder/command std_msgs/msg/String "{data: resume}"
   ```
 - 查看录制状态：`ros2 topic echo /data_recorder/status`（`buffered_frames`、`total_episodes`、`total_frames`、`dataset_root` 等）。
-- 数据集特征：`observation.state`（64 维，与 `FoldingEnv` 观测一致）、`observation.images.head`（头部仿真相机视频）、`observation.images.left_wrist` / `observation.images.right_wrist`（左右腕部相机视频，`wrist_cameras` 默认 true）、`action`（14 维，与 `FoldingEnv` 动作空间一致）。每条 episode 会写三路 mp4 视频。
+- 数据集特征：`observation.state`（64 维，与 `FoldingEnv` 观测一致）、`observation.images.head`（头部仿真相机 480×640 视频）、`observation.images.left_wrist` / `observation.images.right_wrist`（左右腕部相机 240×320 视频，`wrist_cameras` 默认 true）、`action`（14 维，与 `FoldingEnv` 动作空间一致）。每条 episode 会写三路 mp4 视频。旧三相机数据集如果腕部是 640×480 或头部是旧视角，不能直接 resume 到新数据集，请用新目录。
 - 录制时仿真默认会随机衣服与域随机化（颜色/纹理/光照/物理参数），所以每条 episode 的图像和任务多样性更丰富；LeRobot 的 `task` 字段会自动跟随当前衣服（如 `fold the towel`、`fold the pants`）。查看当前衣服可用 `ros2 topic echo --once /sim/cloth_state` 看 `garment`/`domain` 字段。
 
 ---
@@ -310,4 +310,4 @@ reset
 - **窗口视角不能动**：已改为自由相机；需要重启终端 1 加载新代码。
 - **按键没反应**：确认终端 4 是交互终端且有焦点；`clutch` 没按（`G`/`H`）时移动手柄不会驱动机械臂。
 - **改了代码或拉了仓库后行为不对**：先在 `~/桌面/robot/ros2_ws` 执行 `colcon build --symlink-install`，并重启所有终端节点。
-- **相机开启后仿真变慢**：三路相机默认 5 Hz，可把 `camera_fps` 降到 5 或用 `-p wrist_cameras:=false` 只发头部、`-p publish_camera:=false` 完全关闭；录制时 `camera_fps` 建议设为 10 Hz。
+- **相机开启后仿真变慢**：三路相机默认 10 Hz（头部 640×480、腕部 320×240），可用 `-p camera_fps:=5`、`-p wrist_cameras:=false` 或 `-p publish_camera:=false` 降低负载。

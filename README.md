@@ -1,7 +1,7 @@
 # 双机械臂叠衣服 MuJoCo 4 环境
 
 ## 文件
-- `robot.xml`：完整场景（RM65-B-V 双臂 + 桌子 + MuJoCo 4 `flexcomp` 真实布料 T 恤 + 相机：默认躯干顶部仿真头部相机 `head_camera`，以及挂在模型原有左右腕部相机连杆上的 `left_wrist_camera` / `right_wrist_camera`，另保留 `overhead_camera` 俯视相机 + 关键帧 `home`/`ready`）
+- `robot.xml`：完整场景（RM65-B-V 双臂 + 桌子 + MuJoCo 4 `flexcomp` 真实布料 T 恤 + 相机：默认躯干上方加高支架上的仿真头部相机 `head_camera`（世界高度约 1.92 m、向下俯视约 72°），以及挂在模型原有左右腕部相机连杆上的 `left_wrist_camera` / `right_wrist_camera`，另保留 `overhead_camera` 俯视相机 + 关键帧 `home`/`ready`）
 - `meshes/`：机器人/躯干 STL 网格 + 6 套平铺 2D 布料衣服网格（`tshirt.obj`、`long_sleeve.obj`、`sweatshirt.obj`、`towel.obj`、`pants.obj`、`small_tshirt.obj`，含 UV；由 `tools/generate_garments.py` 生成）
 - `folding_env.py`：Gymnasium 环境 `FoldingEnv`（注册为 `FoldingEnv-v0`；支持多款衣服、域随机化）
 - `carry_env.py`：更简单的双臂搬运环境 `CarryEnv`（注册为 `CarryEnv-v0`；两块刚性积木搬到各自目标框，和 FoldingEnv 共用同一套 14 维动作 / 64 维观测 / 相机 / ROS 录制与策略链路）
@@ -44,7 +44,7 @@ EOF
 
 ## 双臂搬东西环境（`CarryEnv`）
 
-叠衣服布料自由度太高、操作难度大；`CarryEnv` 是同一台 RM65 双臂机器人上的更简单任务：桌面上有两块刚性积木（右侧橙色 `carry_object_right`、左侧蓝色 `carry_object_left`），每个机械臂需要把对应积木抓起来放进桌面上的同色目标框（`target_right_*` / `target_left_*` 边框标记）。
+叠衣服布料自由度太高、操作难度大；`CarryEnv` 是同一台 RM65 双臂机器人上的更简单任务：桌面上有两块刚性积木（右侧橙色 `carry_object_right`、左侧蓝色 `carry_object_left`），每个机械臂需要把对应积木抓起来放进桌面上的同色目标框（`target_right_*` / `target_left_*` 边框标记）。积木默认放在外侧通道（右 y=-0.36 / 左 y=+0.36、x≈0.295），目标框在靠内侧（y=±0.20、x≈0.39），这样积木在头部相机画面里清晰可见、不被 ready 姿态的夹爪挡住。
 
 - **模型**：复用 `robot.xml` 的双臂、桌子、头部+左右腕部相机和 `ready` 关键帧；加载时移除布料 `flexcomp`，注入两个带 `freejoint` 的刚性积木（4.4×4.4×5.0 cm，质量可随机）和 4 条边框 geom 组成的目标框（纯视觉、无碰撞）。
 - **动作**：与 `FoldingEnv` 完全一致：`Box(-1, 1, (14,))` = 右臂 6 关节 + 左臂 6 关节（按限位归一化位置目标）+ 右/左夹爪（-1 全开、+1 全闭）。
@@ -58,7 +58,7 @@ EOF
 - **成功条件**：两块积木 xy 都在各自目标框半径 3.5 cm 内、高度贴近桌面（±1.5 cm）、线速度/角速度很小，并且两个夹爪都已松开（夹爪闭合度 < 0.25）。
 - **奖励**：势能塑形。每个积木按到目标框 xy 距离的高斯分数 × 贴桌因子计分（贴桌 1.0、被抬起 0.75），`progress = 平均分`，`reward = progress_scale * (progress - prev) - action_penalty - time_penalty`，成功再给 `success_bonus`（默认 15）；`max_episode_steps` 默认 800。
 - **随机化**：
-  - `randomize=True`：每次 reset 随机两块积木的起始位置、目标框位置（同侧区域，起始与目标距离 ≥ 9 cm）和小 yaw。
+  - `randomize=True`：每次 reset 随机两块积木的起始位置（外侧通道 x∈[0.255,0.315]、|y|∈[0.30,0.40]）与目标框位置（靠内 x∈[0.365,0.405]、|y|∈[0.16,0.28]），起始与目标距离 ≥ 10 cm，并随机小 yaw。
   - `domain_randomization=True`：额外随机积木颜色、目标框颜色、桌面/地面颜色、灯光方向与强度、头部相机轻微抖动、积木质量与摩擦、桌面摩擦；每次 reset 重建模型（约 50–100 ms）。
 - **重置选项**：`env.reset(options={"randomize": bool, "domain_randomization": bool, "right_start": [x, y], "right_target": [x, y], "left_start": [...], "left_target": [...]})`（显式起终点只在 `randomize=False` 时生效，方便测试）。
 
@@ -100,7 +100,7 @@ cd ~/桌面/robot/ros2_ws
 colcon build --symlink-install
 source install/setup.bash
 
-# 启动仿真桥（默认发布头部+左右腕部三路相机 640x480@5Hz；show_viewer:=true 时窗口默认显示头部相机视角，viewer_camera:=free 为自由相机）
+# 启动仿真桥（默认发布头部 640x480 + 左右腕部 320x240 三路相机@10Hz；show_viewer:=true 时窗口默认显示头部相机视角，viewer_camera:=free 为自由相机）
 ros2 launch folding_sim sim.launch.py
 # 或关闭相机（约实时 1x，3 秒物理/秒）
 ros2 launch folding_sim sim.launch.py publish_camera:=false
@@ -118,8 +118,8 @@ ros2 launch folding_sim sim.launch.py publish_camera:=false
 | 订阅 | `/right_gripper/command`、`/left_gripper/command` | `std_msgs/Float32` | 夹爪开合：0 = 全闭，1 = 全开 |
 | 订阅 | `/sim/reset` | `std_msgs/String` | 重置：空串/`reset`，或 JSON `{"seed":0,"randomize":true,"garment":"random","domain_randomization":true}` |
 | 发布 | `/joint_states` | `sensor_msgs/JointState` | 18 个机器人关节（不含布料顶点）位置/速度 |
-| 发布 | `/camera/color/image_raw` | `sensor_msgs/Image` | 头部仿真相机 `head_camera` RGB（`rgb8`，默认 640x480，5 Hz；可用 `camera_name:=overhead_camera` 切回俯视相机） |
-| 发布 | `/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw` | `sensor_msgs/Image` | 左右腕部相机（模型原有 `left_camera_link`/`right_camera_link`，关节 `*_camera_joint` 在 ready 关键帧设为 0.8；`wrist_cameras:=false` 可关闭）RGB `rgb8`，与头部同分辨率/帧率 |
+| 发布 | `/camera/color/image_raw` | `sensor_msgs/Image` | 头部仿真相机 `head_camera` RGB（`rgb8`，默认 640x480@10Hz；相机在躯干加高支架上、俯视约 72°，画面覆盖整个抓取/放置区域；可用 `camera_name:=overhead_camera` 切回俯视相机） |
+| 发布 | `/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw` | `sensor_msgs/Image` | 左右腕部相机（模型原有 `left_camera_link`/`right_camera_link`，关节 `*_camera_joint` 在 ready 关键帧设为 0.8；`wrist_cameras:=false` 可关闭）RGB `rgb8`，默认 320x240@10Hz（`wrist_image_width/height` 可配，降低带宽和 rqt 延迟） |
 | 发布 | `/sim/cloth_state` | `std_msgs/String` (JSON) | 折叠进度、成功标志、关键点误差、衣物质心/高度、8 关键点、TCP 位姿、当前 `garment` 及 `domain` 随机化参数 |
 | 发布 | `/sim/status` | `std_msgs/String` (JSON) | 仿真时间、步数、奖励、终止/截断、rtf、接触数、reset 计数等 |
 | 发布 | `/sim/observation` | `std_msgs/Float32MultiArray` | 与 Gym 环境一致的 64 维观测向量 |
@@ -149,7 +149,7 @@ pt.time_from_start = Duration(sec=1, nanosec=0)
 msg.points = [pt]
 # publish to /right_arm/joint_trajectory
 ```
-节点参数在 `ros2_ws/src/folding_sim/config/folding_sim.yaml`（`control_rate`、`randomize`、`garment`（默认 `random`）、`domain_randomization`（默认 `true`）、`auto_reset`、`max_episode_steps`、`camera_fps`、`image_width/height`、`wrist_cameras`、`left/right_wrist_camera_topic`、话题名、`worker_python`/`model` 等）。
+节点参数在 `ros2_ws/src/folding_sim/config/folding_sim.yaml`（`control_rate`、`randomize`、`garment`（默认 `random`）、`domain_randomization`（默认 `true`）、`auto_reset`、`max_episode_steps`、`camera_fps`、`image_width/height`、`wrist_image_width/height`、`wrist_cameras`、`left/right_wrist_camera_topic`、话题名、`worker_python`/`model` 等）。相机按控制步数固定节拍渲染（例如 30 Hz 控制 / 3 = 10 Hz），帧间隔均匀；帧通过 `array.array('B')` 直接赋值发布，避免 rclpy 逐字节转换拖慢仿真。
 
 ### VR 桥接节点（`folding_teleop/vr_bridge_node`，多后端可插拔）
 
@@ -276,7 +276,7 @@ ros2 run folding_teleop data_recorder_node --ros-args \
 |---|---|---|
 | `observation.state` | `float32[64]` | `/sim/observation`（与 `FoldingEnv` 64 维观测一致） |
 | `observation.images.head`（由 `image_key` 参数决定，默认 `head`） | video `(480, 640, 3)` | `/camera/color/image_raw`（默认 `head_camera` 仿真头部相机） |
-| `observation.images.left_wrist` / `observation.images.right_wrist`（`wrist_cameras=true` 时默认录制） | video `(480, 640, 3)` | `/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`（左右腕部相机） |
+| `observation.images.left_wrist` / `observation.images.right_wrist`（`wrist_cameras=true` 时默认录制） | video `(240, 320, 3)`（默认；`wrist_image_width/height` 可配） | `/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`（左右腕部相机） |
 | `action` | `float32[14]` | 12 臂关节目标（按关节限位归一化到 [-1,1]）+ 2 夹爪（`1 - 2*open`），与 `FoldingEnv` 14 维动作空间一致 |
 
 **订阅**：`/sim/observation`、`/sim/cloth_state`（读取当前 `garment` 自动生成 task）、`/camera/color/image_raw`、`/camera/left_wrist/image_raw`、`/camera/right_wrist/image_raw`、`/joint_states`、`/right_arm/joint_trajectory`、`/left_arm/joint_trajectory`、`/right_gripper/command`、`/left_gripper/command`、`/sim/reset`、`/data_recorder/command`
