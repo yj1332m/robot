@@ -5,6 +5,7 @@ sim_robot_node:
     frame_skip: 0                # 0 -> auto from control_rate and model timestep
     max_episode_steps: 500
     obs_mode: "state"            # state (64) | full (604)
+    env_type: "folding"          # folding (cloth) | carry (dual-arm rigid blocks)
     randomize: true              # randomize cloth pose on reset
     garment: "random"             # fixed name or "random" to sample per reset
     domain_randomization: true    # randomize garment appearance/texture, lighting, friction, elasticity etc.

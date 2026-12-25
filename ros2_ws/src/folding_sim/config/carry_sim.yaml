@@ -1,0 +1,34 @@
+sim_robot_node:
+  ros__parameters:
+    model: ""                    # empty -> ~/桌面/robot/robot.xml (auto-detected)
+    control_rate: 30.0           # Hz (env control step)
+    frame_skip: 0                # 0 -> auto from control_rate and model timestep
+    max_episode_steps: 800       # 27 s at 30 Hz; enough to carry both blocks
+    obs_mode: "state"            # carry env uses the same 64-dim state layout
+    env_type: "carry"            # folding (cloth) | carry (dual-arm rigid blocks)
+    randomize: true              # randomize block start/target positions & yaw
+    domain_randomization: true   # randomize block/target/table/light/camera/mass/friction
+    reset_seed: 0
+    auto_reset: false
+    publish_camera: true
+    show_viewer: false
+    viewer_camera: "head_camera"
+    camera_name: "head_camera"
+    camera_topic: "/camera/color/image_raw"
+    wrist_cameras: true
+    left_wrist_camera_topic: "/camera/left_wrist/image_raw"
+    right_wrist_camera_topic: "/camera/right_wrist/image_raw"
+    image_width: 640
+    image_height: 480
+    camera_fps: 5.0
+    joint_states_topic: "/joint_states"
+    cloth_state_topic: "/sim/cloth_state"
+    status_topic: "/sim/status"
+    reset_topic: "/sim/reset"
+    observation_topic: "/sim/observation"
+    right_traj_topic: "/right_arm/joint_trajectory"
+    left_traj_topic: "/left_arm/joint_trajectory"
+    right_gripper_topic: "/right_gripper/command"
+    left_gripper_topic: "/left_gripper/command"
+    worker_python: ""
+    worker_script: ""

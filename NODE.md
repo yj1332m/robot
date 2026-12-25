@@ -481,3 +481,19 @@ ros2 launch folding_teleop policy.launch.py \
 5. **真机数据采集**：VR 遥操作链路本身（`vr_bridge_node` → `vr_retarget_node` → `arm_controller_node` → `real_robot_node`）可以复用，`data_recorder_node` 的真机观测源需要适配。
 
 建议顺序：当前仿真采集 + 训练 + 策略推理闭环已经就绪；接真机时先加 `real_robot_node`（以及相机节点/安全逻辑），再做真机观测适配和少量真机微调。
+
+---
+
+## 13. 双臂搬东西环境（CarryEnv / `carry_env.py`）
+
+`CarryEnv` 是比叠衣服简单的刚性物体搬运环境，复用 `robot.xml` 的 RM65 双臂、桌子、三路相机与 `ready` 关键帧：
+
+- **场景**：加载模板时删除布料 `flexcomp` 块，注入两个带 `freejoint` 的刚性积木（右橙 `carry_object_right`、左蓝 `carry_object_left`，尺寸 4.4×4.4×5.0 cm）以及两块同色目标框（4 条细边框 geom，纯视觉无碰撞）。`CarryEnv._update_target_markers()` 每次 reset 把目标框移动到随机/指定目标位置。
+- **动作/观测**：动作 `14` 维与 `FoldingEnv` 完全一致；观测 `64` 维前 40 维相同，后 24 维为任务点（每侧 4 个 xyz：积木位置、线速度、目标框中心、积木本地 x 轴朝向）：
+  - `0 right_object_pos`、`1 right_object_vel`、`2 right_target_pos`、`3 right_object_axis_x`
+  - `4..7` 左侧对应四项
+- **成功/奖励**：每块积木 xy 距目标框中心 ≤ 3.5 cm、高度在桌面静止高度 ±1.5 cm、线速度 ≤ 0.08 m/s、角速度 ≤ 0.8 rad/s，且两夹爪已松开（闭合度 ≤ 0.25）时 `success=True`；否则按 `progress` 势能塑形给奖励（详见 `carry_env.py` 文件头）。默认 `max_episode_steps=800`。
+- **随机化**：`randomize` 控制积木起点/目标位置与 yaw；`domain_randomization` 控制积木/目标/桌面/地面颜色、光照、头部相机抖动、积木质量/摩擦、桌面摩擦（每次 reset 重建模型）。
+- **ROS 桥**：`sim_worker.py --env-type carry` / `sim_robot_node` 参数 `env_type: "carry"`；`folding_sim` 新增 `config/carry_sim.yaml` 与 `launch/carry_sim.launch.py`（`env_type=carry`、`max_episode_steps=800`）。`sim_worker` 的 hello/state/info 增加 `env_type`/`task` 字段；`/sim/cloth_state` 增加 `env_type`、`task`、`objects`（每块积木的 `pos/vel/target/distance/in_zone/released/gripper_closure/score`）；`/sim/status` 增加 `env_type`/`task`/`progress`。`cloth_state` 里 `fold_progress` 键保留为通用 `progress` 别名以兼容旧监控。
+- **录制**：`data_recorder_node` 从 `/sim/cloth_state` 读取 `task` 与 `env_type`：搬运任务自动写 `task="carry the blocks to the target zones"`，`state_layout=carry` 时 `lerobot_worker.py` 把 `observation.state` 后 24 维命名为 `right_object_*` / `left_object_*`（`x/y/z/vx/vy/vz/target_x/y/z/axis_x/y/z`）。录制 worker 校验已有数据集特征的 shape 和 names，不允许把 folding 与 carry 数据 resume 到同一 `dataset_root`（搬运建议独立目录 `datasets/dual_arm_carry`、`repo_id=local/dual_arm_carry`）。
+- **策略**：`policy_node` 同样从 cloth_state 读取 `task` 生成任务字符串；64 维 state / 14 维 action 及多相机推理逻辑不变，可直接加载搬运数据集训练出的 checkpoint。

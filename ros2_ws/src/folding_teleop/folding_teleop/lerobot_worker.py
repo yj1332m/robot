@@ -31,7 +31,7 @@ from typing import Any, Optional
 
 import numpy as np
 
-STATE_NAMES = (
+STATE_NAMES_BASE = (
     [f"right_arm_joint_{i}" for i in range(1, 7)]
     + [f"left_arm_joint_{i}" for i in range(1, 7)]
     + [f"right_arm_joint_{i}_vel" for i in range(1, 7)]
@@ -42,8 +42,30 @@ STATE_NAMES = (
     + [f"left_tcp_pos_{axis}" for axis in "xyz"]
     + [f"right_tcp_zaxis_{axis}" for axis in "xyz"]
     + [f"left_tcp_zaxis_{axis}" for axis in "xyz"]
-    + [f"cloth_keypoint_{k}_{axis}" for k in range(8) for axis in "xyz"]
 )
+
+CLOTH_POINT_NAMES = [
+    f"cloth_keypoint_{k}_{axis}" for k in range(8) for axis in "xyz"
+]
+
+# CarryEnv task points (8 xyz): per side object pos, vel, target pos, local x-axis.
+CARRY_POINT_NAMES = [
+    f"{side}_object_{name}"
+    for side in ("right", "left")
+    for name in (
+        "x", "y", "z",
+        "vx", "vy", "vz",
+        "target_x", "target_y", "target_z",
+        "axis_x", "axis_y", "axis_z",
+    )
+]
+
+STATE_NAMES = STATE_NAMES_BASE + CLOTH_POINT_NAMES
+CARRY_STATE_NAMES = STATE_NAMES_BASE + CARRY_POINT_NAMES
+STATE_NAMES_BY_LAYOUT = {
+    "folding": STATE_NAMES,
+    "carry": CARRY_STATE_NAMES,
+}
 
 ACTION_NAMES = (
     [f"right_arm_joint_{i}" for i in range(1, 7)]
@@ -133,9 +155,13 @@ class LerobotWriterWorker:
                 raise RuntimeError(
                     f"expected RGB camera frames (H,W,3) for {key!r}, got shape {img.shape}"
                 )
+        layout = str(first.get("state_layout", "folding"))
+        if layout not in STATE_NAMES_BY_LAYOUT:
+            raise RuntimeError(f"unknown state_layout {layout!r}")
+        layout_names = STATE_NAMES_BY_LAYOUT[layout]
         state_names = (
-            list(STATE_NAMES)
-            if state_dim == len(STATE_NAMES)
+            list(layout_names)
+            if state_dim == len(layout_names)
             else [f"state_{i}" for i in range(state_dim)]
         )
         action_names = (
@@ -191,6 +217,13 @@ class LerobotWriterWorker:
                 raise RuntimeError(
                     f"existing dataset feature {key!r} has shape {tuple(e.get('shape', ()))} "
                     f"(expected {tuple(ft['shape'])}). Use a new dataset_root or clear the old dataset."
+                )
+            e_names = e.get("names")
+            f_names = ft.get("names")
+            if e_names and f_names and list(e_names) != list(f_names):
+                raise RuntimeError(
+                    f"existing dataset feature {key!r} has a different semantic layout "
+                    f"(names differ). Use a new dataset_root (do not mix folding/carry data)."
                 )
 
     def _make_rgb_encoder(self):
@@ -372,12 +405,21 @@ class LerobotWriterWorker:
                             f"image shape changed within episode for {key!r}: "
                             f"{first['images'][key].shape} -> {img.shape}"
                         )
+            layout = str(header.get("state_layout", "folding"))
+            if layout not in STATE_NAMES_BY_LAYOUT:
+                raise RuntimeError(f"unknown state_layout {layout!r}")
+            if first is not None and first.get("state_layout") != layout:
+                raise RuntimeError(
+                    f"state_layout changed within episode: "
+                    f"{first.get('state_layout')} -> {layout}"
+                )
             self.buffer.append(
                 {
                     "state": state,
                     "action": action,
                     "images": images,
                     "task": str(header.get("task") or self.task),
+                    "state_layout": layout,
                 }
             )
             return {"ok": True, "frames": len(self.buffer)}

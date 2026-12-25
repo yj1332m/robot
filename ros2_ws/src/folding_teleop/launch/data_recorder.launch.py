@@ -28,8 +28,8 @@ def generate_launch_description() -> LaunchDescription:
             ),
             DeclareLaunchArgument(
                 "dataset_root",
-                default_value="",
-                description="Dataset output directory (empty -> <FOLDING_HOME>/datasets/<name>)",
+                default_value="datasets/dual_arm_folding_3cam",
+                description="Dataset output directory (default: three-camera folding dataset)",
             ),
             DeclareLaunchArgument(
                 "repo_id",

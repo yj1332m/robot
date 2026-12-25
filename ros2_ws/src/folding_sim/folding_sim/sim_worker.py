@@ -14,6 +14,7 @@ Commands
 --------
     {"cmd": "reset", "seed": int|null, "randomize": bool,
      "garment": str|null, "domain_randomization": bool|null}
+    (``garment`` is used by the folding env; the carry env ignores it.)
     {"cmd": "step", "action": [14 floats], "render": bool}
     {"cmd": "render"}
     {"cmd": "close"}
@@ -142,19 +143,27 @@ class Worker:
         extra_render_cameras = (
             ["left_wrist_camera", "right_wrist_camera"] if getattr(args, "wrist_cameras", False) else []
         )
-        self.env = FoldingEnv(
+        self.env_type = str(getattr(args, "env_type", "folding") or "folding").strip().lower()
+        env_kwargs = dict(
             model_path=model_path,
             frame_skip=frame_skip,
             max_episode_steps=int(args.max_episode_steps),
             obs_mode=args.obs_mode,
             randomize=not args.no_randomize,
-            garment=args.garment,
             domain_randomization=bool(args.domain_randomization),
             render_mode="rgb_array" if args.render else None,
             render_camera=args.camera_name,
             extra_render_cameras=extra_render_cameras,
             render_size=(int(args.camera_height), int(args.camera_width)),
         )
+        if self.env_type == "carry":
+            import carry_env
+
+            self.env = carry_env.CarryEnv(**env_kwargs)
+        elif self.env_type == "folding":
+            self.env = FoldingEnv(garment=args.garment, **env_kwargs)
+        else:
+            raise ValueError(f"unknown env_type {self.env_type!r}; use 'folding' or 'carry'")
         self.model = self.env.model
         self.data = self.env.data
         self.model_path = str(model_path)
@@ -253,6 +262,8 @@ class Worker:
             "render_enabled": env.render_mode == "rgb_array",
             "render_camera": env.render_camera,
             "cameras": list(env.render_cameras),
+            "env_type": self.env_type,
+            "task": getattr(env, "_task_name", None),
         }
 
     @staticmethod
@@ -289,6 +300,8 @@ class Worker:
             "tcp_zaxis": tcp_z.reshape(-1).tolist(),
             "cloth_keypoints": kp.reshape(-1).tolist(),
             "garment": _jsonable(getattr(env, "_garment_name", None)),
+            "env_type": self.env_type,
+            "task": getattr(env, "_task_name", None),
             "domain": _jsonable(getattr(env, "_domain_params", None)),
         }
 
@@ -394,6 +407,12 @@ def main(argv=None) -> int:
     parser.add_argument("--frame-skip", type=int, default=0, help="physics substeps per control step (0=auto)")
     parser.add_argument("--max-episode-steps", type=int, default=500)
     parser.add_argument("--obs-mode", default="state", choices=["state", "full"])
+    parser.add_argument(
+        "--env-type",
+        default="folding",
+        choices=["folding", "carry"],
+        help="task environment: folding (cloth folding) or carry (dual-arm rigid-block carrying)",
+    )
     parser.add_argument("--no-randomize", action="store_true", help="disable cloth reset randomization")
     parser.add_argument(
         "--garment",

@@ -190,6 +190,8 @@ class DataRecorderNode(Node):
         self._gripper_open = {"right": 1.0, "left": 1.0}
         self._skip_until = 0.0
         self._current_garment: Optional[str] = None
+        self._current_env_task: Optional[str] = None
+        self._env_type: Optional[str] = None
         self._warned_no_image_encoding: set[str] = set()
 
         # Episode bookkeeping.
@@ -533,6 +535,12 @@ class DataRecorderNode(Node):
         except Exception:
             return
         if isinstance(data, dict):
+            env_type = data.get("env_type")
+            if isinstance(env_type, str) and env_type.strip():
+                self._env_type = env_type.strip()
+            task = data.get("task")
+            if isinstance(task, str) and task.strip():
+                self._current_env_task = task.strip()
             garment = data.get("garment")
             if isinstance(garment, str) and garment.strip():
                 self._current_garment = garment.strip()
@@ -599,6 +607,7 @@ class DataRecorderNode(Node):
         self._last_obs = None
         self._images = {}
         self._current_garment = None
+        self._current_env_task = None
         self._arm_positions = {"right": None, "left": None}
         self._arm_targets = {"right": None, "left": None}
         self._gripper_open = {"right": 1.0, "left": 1.0}
@@ -703,6 +712,9 @@ class DataRecorderNode(Node):
 
     def _task_for_frame(self) -> str:
         if self._use_garment_task:
+            # Carry env provides an explicit task string; folding env provides garment.
+            if self._current_env_task:
+                return self._current_env_task
             return task_for_garment(self._current_garment, fallback=self._task)
         return self._task
 
@@ -748,6 +760,7 @@ class DataRecorderNode(Node):
             "action": action,
             "images": image_metas,
             "task": self._task_for_frame(),
+            "state_layout": "carry" if self._env_type == "carry" else "folding",
         }
         try:
             resp, _ = self._worker_request(header, payload=b"".join(chunks))
@@ -776,6 +789,7 @@ class DataRecorderNode(Node):
             "repo_id": self._repo_id,
             "task": self._task,
             "garment": self._current_garment,
+            "env_type": self._env_type,
             "frame_task": self._task_for_frame(),
             "record_rate": self._record_rate,
             "use_videos": self._use_videos,

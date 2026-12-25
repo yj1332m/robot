@@ -4,6 +4,7 @@
 - `robot.xml`：完整场景（RM65-B-V 双臂 + 桌子 + MuJoCo 4 `flexcomp` 真实布料 T 恤 + 相机：默认躯干顶部仿真头部相机 `head_camera`，以及挂在模型原有左右腕部相机连杆上的 `left_wrist_camera` / `right_wrist_camera`，另保留 `overhead_camera` 俯视相机 + 关键帧 `home`/`ready`）
 - `meshes/`：机器人/躯干 STL 网格 + 6 套平铺 2D 布料衣服网格（`tshirt.obj`、`long_sleeve.obj`、`sweatshirt.obj`、`towel.obj`、`pants.obj`、`small_tshirt.obj`，含 UV；由 `tools/generate_garments.py` 生成）
 - `folding_env.py`：Gymnasium 环境 `FoldingEnv`（注册为 `FoldingEnv-v0`；支持多款衣服、域随机化）
+- `carry_env.py`：更简单的双臂搬运环境 `CarryEnv`（注册为 `CarryEnv-v0`；两块刚性积木搬到各自目标框，和 FoldingEnv 共用同一套 14 维动作 / 64 维观测 / 相机 / ROS 录制与策略链路）
 - `tools/generate_garments.py`：生成衣服 2D 网格（OBJ+UV）的脚本
 - `ros2_ws/`：ROS 2（Humble）工作区，`folding_sim` 包提供 `sim_robot_node` 仿真桥
 - `.venv-mujoco4/`：Python 3.12 虚拟环境（`mujoco==4.2.0`, `gymnasium==1.4.0`, `numpy`）
@@ -40,6 +41,48 @@ EOF
 
 > 折叠成功判定与奖励为基线设计，可按训练需求在 `SUCCESS_GROUPS` / 构造参数中修改。
 
+
+## 双臂搬东西环境（`CarryEnv`）
+
+叠衣服布料自由度太高、操作难度大；`CarryEnv` 是同一台 RM65 双臂机器人上的更简单任务：桌面上有两块刚性积木（右侧橙色 `carry_object_right`、左侧蓝色 `carry_object_left`），每个机械臂需要把对应积木抓起来放进桌面上的同色目标框（`target_right_*` / `target_left_*` 边框标记）。
+
+- **模型**：复用 `robot.xml` 的双臂、桌子、头部+左右腕部相机和 `ready` 关键帧；加载时移除布料 `flexcomp`，注入两个带 `freejoint` 的刚性积木（4.4×4.4×5.0 cm，质量可随机）和 4 条边框 geom 组成的目标框（纯视觉、无碰撞）。
+- **动作**：与 `FoldingEnv` 完全一致：`Box(-1, 1, (14,))` = 右臂 6 关节 + 左臂 6 关节（按限位归一化位置目标）+ 右/左夹爪（-1 全开、+1 全闭）。
+- **观测**：与 `FoldingEnv` 同为 64 维（前 40 维完全一致：12 臂关节角 + 12 关节速度 + 2 夹爪开度 + 2 夹爪速度 + 6 TCP 位置 + 6 TCP 朝向轴）；后 24 维（8×3）替换为搬运任务点：
+  - 0 右积木位置 xyz
+  - 1 右积木线速度 xyz
+  - 2 右目标框中心 xyz
+  - 3 右积木本地 x 轴（世界系，朝向）
+  - 4~7 左侧对应四项（左积木位置/速度/目标框中心/朝向）
+  - 因此现有录制/训练/策略节点（64 维 state + 14 维 action）可直接复用。
+- **成功条件**：两块积木 xy 都在各自目标框半径 3.5 cm 内、高度贴近桌面（±1.5 cm）、线速度/角速度很小，并且两个夹爪都已松开（夹爪闭合度 < 0.25）。
+- **奖励**：势能塑形。每个积木按到目标框 xy 距离的高斯分数 × 贴桌因子计分（贴桌 1.0、被抬起 0.75），`progress = 平均分`，`reward = progress_scale * (progress - prev) - action_penalty - time_penalty`，成功再给 `success_bonus`（默认 15）；`max_episode_steps` 默认 800。
+- **随机化**：
+  - `randomize=True`：每次 reset 随机两块积木的起始位置、目标框位置（同侧区域，起始与目标距离 ≥ 9 cm）和小 yaw。
+  - `domain_randomization=True`：额外随机积木颜色、目标框颜色、桌面/地面颜色、灯光方向与强度、头部相机轻微抖动、积木质量与摩擦、桌面摩擦；每次 reset 重建模型（约 50–100 ms）。
+- **重置选项**：`env.reset(options={"randomize": bool, "domain_randomization": bool, "right_start": [x, y], "right_target": [x, y], "left_start": [...], "left_target": [...]})`（显式起终点只在 `randomize=False` 时生效，方便测试）。
+
+自检：
+```bash
+.venv-mujoco4/bin/python carry_env.py
+```
+
+### 在 ROS 仿真/遥操作/录制中运行搬运环境
+```bash
+# 仿真桥使用搬运环境（带新配置：env_type=carry、max_episode_steps=800）
+ros2 launch folding_sim carry_sim.launch.py publish_camera:=true show_viewer:=true
+# 或沿用 sim.launch.py 覆盖参数：
+ros2 launch folding_sim sim.launch.py env_type:=carry max_episode_steps:=800
+```
+其余 `vr_bridge_node`（键盘/VR）→ `vr_retarget_node` → `arm_controller_node` → `data_recorder_node` / `policy_node` 话题与动作/观测形状完全不变。录制搬运数据时建议用独立数据集目录，避免与叠衣服数据混用：
+```bash
+ros2 launch folding_teleop data_recorder.launch.py \
+  dataset_root:=datasets/dual_arm_carry repo_id:=local/dual_arm_carry
+# 任务字符串会自动从 /sim/cloth_state 的 task 字段读取：
+# "carry the blocks to the target zones"
+```
+数据集 `observation.state` 的后 24 维名字会按 `state_layout=carry` 记录为 `right_object_x/y/z/vx/vy/vz/target_x/y/z/axis_x/y/z` 与 `left_object_*`，录制 worker 会自动校验不同任务布局不能 resume 到同一数据集目录。训练时把 `--dataset.root` 换成 `datasets/dual_arm_carry`、`--dataset.repo_id=local/dual_arm_carry` 即可（其余命令同下方训练一节）；策略推理同样直接 `policy.launch.py checkpoint:=...` 即可。
+
 ---
 
 ## ROS 2 集成（Humble）
@@ -61,7 +104,8 @@ source install/setup.bash
 ros2 launch folding_sim sim.launch.py
 # 或关闭相机（约实时 1x，3 秒物理/秒）
 ros2 launch folding_sim sim.launch.py publish_camera:=false
-# 可用参数：publish_camera、randomize、garment、domain_randomization、control_rate（默认 30 Hz）
+# 可用参数：publish_camera、randomize、garment、domain_randomization、env_type（folding|carry）、control_rate（默认 30 Hz）
+# 搬运任务：ros2 launch folding_sim carry_sim.launch.py show_viewer:=true publish_camera:=true
 ```
 > worker 默认自动寻找 `~/桌面/robot/.venv-mujoco4/bin/python`；若移动目录可设 `FOLDING_HOME` 或节点参数 `worker_python`、`model`。
 > 相机渲染默认使用 `MUJOCO_GL=egl`（无显示器也可用），可用环境变量覆盖。

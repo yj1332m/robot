@@ -173,6 +173,8 @@ class PolicyNode(Node):
         self._last_obs: Optional[list[float]] = None
         self._images: dict[str, dict[str, Any]] = {}
         self._current_garment: Optional[str] = None
+        self._current_env_task: Optional[str] = None
+        self._env_type: Optional[str] = None
         self._measured_arms: dict[str, Optional[list[float]]] = {"right": None, "left": None}
         self._last_targets: dict[str, Optional[list[float]]] = {"right": None, "left": None}
         self._skip_until = 0.0
@@ -536,6 +538,12 @@ class PolicyNode(Node):
         except Exception:
             return
         if isinstance(data, dict):
+            env_type = data.get("env_type")
+            if isinstance(env_type, str) and env_type.strip():
+                self._env_type = env_type.strip()
+            task = data.get("task")
+            if isinstance(task, str) and task.strip():
+                self._current_env_task = task.strip()
             garment = data.get("garment")
             if isinstance(garment, str) and garment.strip():
                 self._current_garment = garment.strip()
@@ -566,6 +574,7 @@ class PolicyNode(Node):
         self._last_obs = None
         self._images = {}
         self._current_garment = None
+        self._current_env_task = None
         self._last_targets = {"right": None, "left": None}
         self._skip_until = time.monotonic() + self._reset_grace
         self._last_message = "sim reset: waiting for fresh observation/image"
@@ -607,6 +616,8 @@ class PolicyNode(Node):
     # ------------------------------------------------------------- control loop
     def _task_for_frame(self) -> str:
         if self._use_garment_task:
+            if self._current_env_task:
+                return self._current_env_task
             return task_for_garment(self._current_garment, fallback=self._task)
         return self._task
 
@@ -723,6 +734,7 @@ class PolicyNode(Node):
                 name for name in self._required_image_features if name in self._images
             ],
             "garment": self._current_garment,
+            "env_type": self._env_type,
             "task": self._task_for_frame(),
             "action_count": int(self._action_count),
             "infer_errors": int(self._infer_errors),

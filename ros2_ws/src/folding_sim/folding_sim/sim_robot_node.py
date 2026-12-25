@@ -206,6 +206,7 @@ class SimRobotNode(Node):
             "frame_skip": 0,                     # 0 -> auto from control_rate
             "max_episode_steps": 500,
             "obs_mode": "state",
+            "env_type": "folding",               # folding (cloth) | carry (rigid blocks)
             "randomize": True,
             "garment": "tshirt",                 # fixed garment or "random"
             "domain_randomization": False,       # randomized appearance/texture/lighting/friction/elasticity
@@ -244,6 +245,9 @@ class SimRobotNode(Node):
         self._frame_skip = int(gp("frame_skip").value)
         self._max_episode_steps = int(gp("max_episode_steps").value)
         self._obs_mode = str(gp("obs_mode").value)
+        self._env_type = str(gp("env_type").value).strip().lower() or "folding"
+        if self._env_type not in ("folding", "carry"):
+            raise ValueError("env_type must be 'folding' or 'carry'")
         self._randomize = bool(gp("randomize").value)
         self._garment = str(gp("garment").value)
         self._domain_randomization = bool(gp("domain_randomization").value)
@@ -324,6 +328,7 @@ class SimRobotNode(Node):
             "--control-rate", str(self._control_rate),
             "--max-episode-steps", str(self._max_episode_steps),
             "--obs-mode", self._obs_mode,
+            "--env-type", self._env_type,
             "--garment", self._garment,
             "--camera-name", self._camera_name,
             "--camera-width", str(self._image_width),
@@ -513,11 +518,14 @@ class SimRobotNode(Node):
                 self._next_camera_time = 0.0
                 self._sync_targets_from_state()
                 self._publish_all()
+        progress = float(
+            self._last_info.get("progress", self._last_info.get("fold_progress", 0.0))
+        )
         self.get_logger().info(
-            "reset (%s): episode=%d seed=%s randomize=%s progress=%.3f"
+            "reset (%s): episode=%d seed=%s randomize=%s env=%s progress=%.3f"
             % (
                 reason, self._episode_count, seed, randomize,
-                float(self._last_info.get("fold_progress", 0.0)),
+                self._last_info.get("env_type", self._env_type), progress,
             )
         )
 
@@ -681,6 +689,9 @@ class SimRobotNode(Node):
             "keypoints": state.get("cloth_keypoints"),
             "tcp_pos": state.get("tcp_pos"),
             "tcp_zaxis": state.get("tcp_zaxis"),
+            "env_type": info.get("env_type", self._env_type),
+            "task": info.get("task"),
+            "objects": info.get("objects"),
             "sim_time": info.get("sim_time"),
             "steps": self._step_count,
         }
@@ -705,6 +716,9 @@ class SimRobotNode(Node):
             "camera_frames": self._camera_frames,
             "garment": info.get("garment"),
             "domain": info.get("domain"),
+            "env_type": info.get("env_type", self._env_type),
+            "task": info.get("task"),
+            "progress": info.get("progress", info.get("fold_progress")),
             "reset_count": self._episode_count,
             "worker_ok": self._worker is not None and self._worker.poll() is None,
             "worker_error": self._last_error,

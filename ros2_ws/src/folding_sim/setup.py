@@ -9,8 +9,14 @@ setup(
     data_files=[
         ("share/ament_index/resource_index/packages", [f"resource/{package_name}"]),
         (f"share/{package_name}", ["package.xml"]),
-        (f"share/{package_name}/launch", ["launch/sim.launch.py"]),
-        (f"share/{package_name}/config", ["config/folding_sim.yaml"]),
+        (
+            f"share/{package_name}/launch",
+            ["launch/sim.launch.py", "launch/carry_sim.launch.py"],
+        ),
+        (
+            f"share/{package_name}/config",
+            ["config/folding_sim.yaml", "config/carry_sim.yaml"],
+        ),
     ],
     install_requires=["setuptools"],
     zip_safe=True,
