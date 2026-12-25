@@ -308,6 +308,8 @@ class ArmControllerNode(Node):
         # branch after the arm was moved before reset).
         self._q_cmd = None
         self._q_measured = None
+        self._target_pos = None
+        self._target_R = None
         self._last_target_pos = None
         self._last_target_R = None
         self._last_cmd_reached = False

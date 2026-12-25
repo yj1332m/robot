@@ -289,6 +289,15 @@ class VrRetargetNode(Node):
         self._trigger = {"right": 0.0, "left": 0.0}
         self._tracking_ok = True
         self._warned_no_pose = {"right": False, "left": False}
+        # Before the first sync, target_pos/R hold the ready-keyframe fallback
+        # above.  As soon as /joint_states arrives (or after the reset settles),
+        # targets are synced to the robot's measured pose so environments with
+        # a different reset keyframe (CarryEnv's side-grasp "carry_ready") keep
+        # their arms in place instead of being pulled to the vertical ready pose.
+        self._state_synced = False
+        self._init_time = time.monotonic()
+        self._reset_stamp_ns: Optional[int] = None
+        self._reset_time: Optional[float] = None
 
         # ROS interfaces.
         self.create_subscription(
@@ -432,13 +441,56 @@ class VrRetargetNode(Node):
             elif "ok" in low or "valid" in low or "tracking" in low:
                 self._tracking_ok = True
 
+    def _sync_targets_to_robot(self) -> None:
+        for arm in ("right", "left"):
+            tcp = self._robot_tcp.get(arm)
+            if tcp is not None:
+                self._target_pos[arm] = tcp[0].copy()
+                self._target_R[arm] = tcp[1].copy()
+        self._state_synced = True
+        self._reset_stamp_ns = None
+        self._reset_time = None
+        self.get_logger().info(
+            "target synced to measured robot pose "
+            f"(left [{self._target_pos['left'][0]:.3f}, {self._target_pos['left'][1]:.3f}, "
+            f"{self._target_pos['left'][2]:.3f}], "
+            f"right [{self._target_pos['right'][0]:.3f}, {self._target_pos['right'][1]:.3f}, "
+            f"{self._target_pos['right'][2]:.3f}])"
+        )
+
+    def _maybe_sync_targets(self, now: float) -> None:
+        if self._state_synced:
+            return
+        if self._reset_stamp_ns is not None or self._reset_time is not None:
+            if self._reset_time is not None and now - self._reset_time > 2.0:
+                self._reset_stamp_ns = None
+                self._reset_time = None
+            else:
+                return
+        tcp_l = self._robot_tcp.get("left")
+        tcp_r = self._robot_tcp.get("right")
+        if tcp_l is not None and tcp_r is not None:
+            self._sync_targets_to_robot()
+        elif now - self._init_time > 2.0:
+            # No /joint_states available: fall back to READY_Q targets.
+            self._state_synced = True
+
     def _on_joints(self, msg: JointState) -> None:
+        if self._reset_stamp_ns is not None:
+            stamp_ns = int(msg.header.stamp.sec) * 1_000_000_000 + int(msg.header.stamp.nanosec)
+            if stamp_ns <= self._reset_stamp_ns:
+                return  # stale state from before the simulator reset
+            self._reset_stamp_ns = None
+            self._reset_time = None
         by_name = {n: float(p) for n, p in zip(msg.name, msg.position)}
         for arm in ("right", "left"):
             names = ARM_JOINT_NAMES[arm]
             if all(n in by_name for n in names):
                 q = np.array([by_name[n] for n in names], dtype=np.float64)
                 self._robot_tcp[arm] = fk_arm(arm, q)
+        if not self._state_synced:
+            if self._robot_tcp.get("left") is not None and self._robot_tcp.get("right") is not None:
+                self._sync_targets_to_robot()
 
     def _on_sim_reset(self, _msg: String) -> None:
         for arm in ("right", "left"):
@@ -448,10 +500,17 @@ class VrRetargetNode(Node):
             self._needs_reattach[arm] = False
             self._ctrl_ref[arm] = None
             self._robot_ref[arm] = None
-            # Robot returns to the "ready" keyframe on sim reset -> resync target.
-            p_ready, R_ready = fk_arm(arm, READY_Q[arm])
-            self._target_pos[arm] = p_ready
-            self._target_R[arm] = R_ready
+        # The env may reset the arms to a different keyframe (e.g. CarryEnv's
+        # side-grasp pose).  Drop stale joint states and resync the targets to
+        # the measured post-reset robot pose once fresh states arrive.
+        self._state_synced = False
+        self._init_time = time.monotonic()
+        self._robot_tcp = {"right": None, "left": None}
+        try:
+            self._reset_stamp_ns = int(self.get_clock().now().nanoseconds)
+        except Exception:
+            self._reset_stamp_ns = None
+        self._reset_time = time.monotonic()
 
     # -------------------------------------------------------------- control loop
     def _engage(self, arm: str, pose: tuple[np.ndarray, np.ndarray]) -> None:
@@ -529,9 +588,11 @@ class VrRetargetNode(Node):
     def _on_timer(self) -> None:
         now = time.monotonic()
         stamp = self.get_clock().now().to_msg()
+        self._maybe_sync_targets(now)
 
         for arm in ("right", "left"):
-            self._update_arm(arm, now)
+            if self._state_synced:
+                self._update_arm(arm, now)
 
         arms_state = {}
         for arm in ("right", "left"):
@@ -547,7 +608,8 @@ class VrRetargetNode(Node):
             msg.pose.orientation.y = float(q[1])
             msg.pose.orientation.z = float(q[2])
             msg.pose.orientation.w = float(q[3])
-            self._pub_target[arm].publish(msg)
+            if self._state_synced:
+                self._pub_target[arm].publish(msg)
 
             gripper_open = 1.0 - self._trigger[arm]
             self._pub_gripper[arm].publish(Float32(data=float(gripper_open)))

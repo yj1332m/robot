@@ -57,7 +57,7 @@ sim_robot_node（MuJoCo 仿真桥节点）
        ▼
 data_recorder_node（数据录制节点）──► LeRobot 数据集（meta/info.json + parquet + mp4）
 
-/sim/reset（仿真重置）──► sim_robot_node（重置仿真） 且 ──► vr_retarget_node（松开 clutch、目标回 ready）
+/sim/reset（仿真重置）──► sim_robot_node（重置仿真） 且 ──► vr_retarget_node（松开 clutch、等待重置后的关节状态并同步目标到实测位姿）
                                                       且 ──► data_recorder_node（保存当前 episode、开新 episode）
                                                       且 ──► policy_node（清空动作队列，等待新观测）
 
@@ -164,7 +164,7 @@ policy_node（策略推理节点）──► /right_arm/joint_trajectory + /left
 | `/vr/inputs`（VR 输入 JSON） | `std_msgs/String`（字符串消息） | `vr_bridge_node`（VR 桥接节点） | JSON：`trigger_left/right`（扳机 0~1）、`grip_left/right`（握持/离合键，布尔）、可选 `tracking`（追踪是否有效） |
 | `/vr/status`（VR 追踪状态，可选） | `std_msgs/String`（字符串消息） | `vr_bridge_node`（VR 桥接节点） | JSON `{"tracking": true/false}`，追踪丢失时暂停跟随 |
 | `/joint_states`（机器人关节状态） | `sensor_msgs/JointState`（关节状态消息） | `sim_robot_node`（仿真桥节点） | 用于正运动学计算当前 TCP 位姿（状态显示/参考） |
-| `/sim/reset`（仿真重置） | `std_msgs/String`（字符串消息） | 外部/重置脚本 | 收到后松开 clutch（离合），目标位姿回到 ready（准备）姿态 |
+| `/sim/reset`（仿真重置） | `std_msgs/String`（字符串消息） | 外部/重置脚本 | 收到后松开 clutch（离合），等待重置后的 `/joint_states`，再把目标位姿同步到实测机器人位姿（CarryEnv 为侧抓预备姿态 `carry_ready`，FoldingEnv 为竖直 `ready`） |
 
 ### 发布话题
 
@@ -223,7 +223,7 @@ policy_node（策略推理节点）──► /right_arm/joint_trajectory + /left
 | `/left_arm/joint_trajectory`（左臂关节轨迹） | `trajectory_msgs/JointTrajectory`（关节轨迹消息） | `arm_controller_node`（机械臂执行节点） | 左臂 6 关节位置目标 |
 | `/right_gripper/command`（右夹爪开合命令） | `std_msgs/Float32`（浮点数消息） | `vr_retarget_node`（VR 重定向节点） | 1 = 全开，0 = 全闭（映射到两指滑轨 0~0.034 m） |
 | `/left_gripper/command`（左夹爪开合命令） | `std_msgs/Float32`（浮点数消息） | `vr_retarget_node`（VR 重定向节点） | 同上，左夹爪 |
-| `/sim/reset`（仿真重置） | `std_msgs/String`（字符串消息） | 外部/重置脚本 | 空串/`reset` 或 JSON `{"seed":0,"randomize":true,"garment":"random","domain_randomization":true}`，回到 ready（准备）姿态并重新摆放衣服/换衣服/重采样域随机化参数 |
+| `/sim/reset`（仿真重置） | `std_msgs/String`（字符串消息） | 外部/重置脚本 | 空串/`reset` 或 JSON `{"seed":0,"randomize":true,"garment":"random","domain_randomization":true}`，回到 ready（准备）姿态（CarryEnv 为 `carry_ready` 侧抓预备姿态）并重新摆放衣服/换衣服/重采样域随机化参数 |
 
 ### 发布话题
 
@@ -485,18 +485,19 @@ ros2 launch folding_teleop policy.launch.py \
 
 ---
 
-## 13. 双臂搬东西环境（CarryEnv / `carry_env.py`，双臂协同搬手提袋）
+## 13. 双臂搬东西环境（CarryEnv / `carry_env.py`，双臂协同搬手提袋，左右侧向抓取）
 
-`CarryEnv` 是比叠衣服简单的刚性物体搬运环境，并且需要**双臂协同**：一只带左右环形提手（有洞）的手提袋，机械臂把夹爪横过来从洞里伸进去夹住提手横杆，双臂一起抬起、搬到目标框放下。复用 `robot.xml` 的 RM65 双臂、桌子、三路相机与 `ready` 关键帧。
+`CarryEnv` 是比叠衣服简单的刚性物体搬运环境，并且需要**双臂协同**：一只带左右侧环形提手（有洞）的手提袋，两只夹爪**从左右两边往里**水平伸进提手洞夹住横杆，双臂一起抬起、搬到目标框放下。复用 `robot.xml` 的 RM65 双臂、桌子、三路相机；CarryEnv 另外注入自己的侧抓预备关键帧 `carry_ready`（不影响叠衣服的竖直 `ready`）。
 
-- **场景**：加载模板时删除布料 `flexcomp` 块，注入一只刚性手提袋 `carry_bag`（带 `freejoint`，约 9×34×12 cm；`carry_bag_body_geom`，默认质量 0.25 kg，随机 0.15–0.40 kg；顶部有深色袋口视觉 geom），左右各一个竖直环形提手（每侧 1 根横杆 `carry_bag_handle_*_bar_geom` + 2 根立柱 `carry_bag_handle_*_post_a/b_geom`，横杆 2×9×2.5 cm，中心 y=±0.14 m、z=1.20 m；两侧立柱厚 1.2 cm 形成宽 6.6 cm、高 4.75 cm 的洞，洞方向沿 x 面向机器人），以及目标框边框 `target_bag_n/s/e/w`（纯视觉无碰撞）。默认袋子中心 (0.35, 0)，目标框中心 (0.45, 0)；`_update_target_markers()` 每次 reset 更新目标框。
+- **场景**：加载模板时删除布料 `flexcomp` 块，注入一只刚性手提袋 `carry_bag`（带 `freejoint`，约 9×34×12 cm；`carry_bag_body_geom`，默认质量 0.25 kg，随机 0.15–0.40 kg；顶部有深色袋口视觉 geom），**左右两侧**各一个竖直环形提手（每侧 1 根横杆 `carry_bag_handle_*_bar_geom` + 2 根立柱 `carry_bag_handle_*_post_a/b_geom`；提手环在 x-z 平面、洞沿 y 朝外侧：左洞朝 +y、右洞朝 -y）。横杆沿 x 方向 9×2×2.5 cm，中心 y=±0.14 m、z=1.20 m；两根立柱在 x=±0.039 m、厚 1.2 cm，形成宽 6.6 cm（x）、高 4.75 cm（z）的洞。另有目标框边框 `target_bag_n/s/e/w`（纯视觉无碰撞）。默认袋子中心 (0.35, 0)，目标框中心 (0.42, 0)；`_update_target_markers()` 每次 reset 更新目标框。
+- **重置姿态 `carry_ready`**：CarryEnv 在 XML 中注入 `<key name="carry_ready">`，两臂水平朝内、两指上下张开，TCP 预备位置左 (0.35, +0.24, 1.20)、右 (0.35, -0.24, 1.20)，在提手外侧且不碰袋子（`CARRY_READY_Q`：右 `[1.010,0.944,0.426,0,1.771,-0.561]`，左 `[-1.010,0.944,0.426,0,1.771,3.703]`）。`vr_retarget_node` 启动后和每次 `/sim/reset` 后丢弃旧关节状态、等待重置后的 `/joint_states`，把目标位姿/R 同步到**实测机器人位姿**（`arm_controller_node` 重置时也清空目标，避免把机械臂拉回竖直 `ready`）；所以两套环境共用同一套控制节点而各自保持自己的重置姿态。无 `/joint_states` 时 2 s 后回退到竖直 `ready` 常量。
 - **动作/观测**：动作 14 维与 `FoldingEnv` 一致；观测 64 维前 40 维相同，后 24 维为 8 个任务点：
   - 0 袋子中心 pos xyz；1 袋子 vel xyz；2 目标框中心 xyz；3 袋子本地 x 轴；4 袋子本地 y 轴；5 袋子 angvel xyz；6 左提手横杆中心 xyz；7 右提手横杆中心 xyz
-- **夹爪姿态与插入**：ready 夹爪朝下；需把夹爪前倾 90°（`R_y(-90°)`：本地 z→世界 +x，本地 y→世界 +z，两指上下张开）。此时开放间隙 6.9 cm（z）、指垫宽 3.2 cm（y）、长 8.4 cm（x）；下指（z≈1.16）穿过提手洞，上指（z≈1.24）在横杆上方，前伸到 TCP x=袋子 x+0.026（指垫跨度 site−0.080..site+0.004，完全包住 2 cm 厚横杆），竖直闭合后闭合度约 0.65，下指直接托住袋子重量。横杆/袋体 contact 用 `solref="0.001 1"`。
-- **工作路径（已脚本化仿真验证）**：ready 竖直 → 抬到 z≈1.30 → 移到外侧旋转点 (x≈0.44, y±0.36, z≈1.25)（避开袋子和腕部相机）→ 绕世界 y 轴 -90° 转水平 → 绕到袋子后方 (x≈0.28,y±0.36) → 收到提手 y 车道 (±0.14) 并降到 z=1.20 → 前伸入洞 → 夹紧 → 抬高 6 cm（触发双臂抬起里程碑）→ 前移到目标 x≈0.45 → 下降放桌 → 张开双爪 → 后退。约 415 步内成功，`success=True`。
+- **夹爪姿态与插入**：`carry_ready` 夹爪水平朝内（左臂本地 z→世界 -y，右臂本地 z→世界 +y，本地 y→世界 +z），开放间隙 6.9 cm（z）、指垫宽 3.2 cm（x）、长 8.4 cm（沿夹爪轴）。从预备位置沿 y 向内平移 12.6 cm 到 TCP 左 (0.35,+0.114,1.20) / 右 (0.35,-0.114,1.20)（横杆中心 + 0.026 m × 夹爪朝向），下指（z≈1.16）穿过侧面提手洞、上指（z≈1.24）在横杆上方，竖直闭合后闭合度约 0.65，下指直接托住袋子重量。横杆/袋体 contact 用 `solref="0.001 1"`。
+- **工作路径（已脚本化仿真验证）**：`carry_ready` (0.35, ±0.24, 1.20) → 同时沿 y 向内 12.6 cm 插入 → 夹紧 → 抬高 6 cm → 前移到 x≈0.405（目标框中心 0.42，放下后 dx≈-0.017）→ 下降放桌 → 张开双爪 → 后退；约 120 步内 `success=True`，插入过程袋子保持不动。侧向抓取时桌面高度臂展最远约 x≈0.41，因此目标框中心设为 0.42。
 - **成功/奖励**：袋子中心 `|dx|≤0.025, |dy|≤0.030`、高度在静止高度 ±0.015 m、线速度≤0.08 m/s、角速度≤0.8 rad/s、倾角≤0.20 rad、yaw≤0.25 rad、双夹爪松开（闭合度≤0.25），且此前触发“双爪闭合 + 袋子抬离桌面 ≥4.5 cm、倾角≤0.30 rad”的里程碑；奖励 `progress = exp(-0.5*(dxy/0.07)^2)*(0.70+0.20*rest_score+0.10*upright_score)`，`success_bonus=20`，默认 `max_episode_steps=1000`。
-- **随机化**：`randomize` 起点 x∈[0.340,0.360]、y∈[-0.012,0.012]、yaw∈[-0.015,0.015]，目标 x∈[0.430,0.455]、y∈[-0.012,0.012]（距离 ≥7.5 cm）；`domain_randomization` 随机袋子/目标/提手/桌面/地面颜色、光照、头部相机抖动、质量/摩擦、桌面摩擦（每次 reset 重建模型）。
-- **键盘手腕旋转键**：mock 后端新增 `T`/`V`（左腕前倾/后仰）、`Y`/`N`（右腕前倾/后仰），速度 `pitch_speed=1.5 rad/s`（参数在 `vr_bridge.yaml`），按住约 1 秒即可从竖直转到水平；`R` 重置时俯仰归零。键盘布局为左手 `WASD/QE` 控左臂、右手 `IJKL/UO` 控右臂，`G/Z` 左 clutch/夹爪、`H/X` 右 clutch/夹爪。mock 在虚拟 VR 跟踪系中生成 `R_vr = R_map^T · R_y(pitch) · R_map` 四元数，`vr_retarget_node` 的 `relative` 模式映射回机器人世界得到 `R_y(pitch)`。
+- **随机化**：`randomize` 起点 x∈[0.340,0.360]、y∈[-0.012,0.012]、yaw∈[-0.015,0.015]，目标 x∈[0.410,0.425]、y∈[-0.012,0.012]（距离 ≥6 cm）；`domain_randomization` 随机袋子/目标/提手/桌面/地面颜色、光照、头部相机抖动、质量/摩擦、桌面摩擦（每次 reset 重建模型）。
+- **键盘控制**：左手 `WASD/QE` 控左臂、右手 `IJKL/UO` 控右臂，`G/Z` 左 clutch/夹爪、`H/X` 右 clutch/夹爪。侧抓不需要转手腕（`carry_ready` 已水平朝内）；`D+J` 同时向中间滑入、`Q+U` 抬升、`W+I` 前移、`E+O` 下降、`S+K` 后退。mock 的 `T/V`（左腕俯仰）、`Y/N`（右腕俯仰）仍可用，`pitch_speed=1.5 rad/s`（`vr_bridge.yaml`），`R` 重置时俯仰归零并回到 `carry_ready`。
 - **ROS 桥**：`sim_worker.py --env-type carry` / `sim_robot_node` 参数 `env_type: "carry"`；`carry_sim.yaml` 与 `carry_sim.launch.py`（`max_episode_steps=1000`、三路相机 10 Hz）。`/sim/cloth_state` 与 `/sim/status` 提供 `env_type`、`task`、`progress`、`bag`（`pos/vel/target/distance/dx/dy/dz/tilt/yaw/in_zone/released/gripper_closure/lifted_with_both_arms/score`）。
 - **录制**：`data_recorder_node` 自动写 `task="carry the tote bag to the target zone"`；`lerobot_worker.py` 的 `state_layout=carry` 后 24 维名称为 `bag_pos_*`、`bag_vel_*`、`bag_target_*`、`bag_axis_x_*`、`bag_axis_y_*`、`bag_angvel_*`、`left_handle_pos_*`、`right_handle_pos_*`；校验 shape/names，不允许 folding/carry 混写到同一 `dataset_root`（建议 `datasets/dual_arm_carry`、`repo_id=local/dual_arm_carry`）。
-- **策略**：`policy_node` 从 cloth_state 读取 `task`；64 维 state / 14 维 action 及多相机推理逻辑不变。
+- **策略**：`policy_node` 从 cloth_state 读取 `task`；64 维 state / 14 维 action 及多相机推理逻辑不变；记录/训练时同样会包含 `carry_ready` 初始姿态下的关节状态。
